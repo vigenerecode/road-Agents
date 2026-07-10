@@ -45,3 +45,34 @@ async def test_inquiry_deps_holds_store(tmp_path):
     store = _make_store(tmp_path)
     deps = _make_deps(store)
     assert deps.store is store
+
+
+def _handoff(disease="急性胃炎", conf=0.82, force=False):
+    return InquiryHandoffPayload(
+        patient_id="42",
+        primary_disease=disease,
+        primary_confidence=conf,
+        department="消化内科",
+        session_id="s1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_save_record_writes_high_confidence(tmp_path):
+    store = _make_store(tmp_path)
+    deps = _make_deps(store)
+    state = InquiryState(
+        session_id="s1",
+        confirmed_symptoms=["上腹痛", "反酸"],
+        force_conclude=False,
+        handoff_payload=_handoff(),
+        patient_context=PatientContext(patient_id="42"),
+    )
+    # db_session 为 None 会让 save_consultation_record 抛错，需容错跳过 PG 写入
+    await node_save_record(state, deps)
+
+    hits = await store.asearch(("users", "42", "memories"), query="胃炎", limit=5)
+    assert len(hits) == 1
+    assert "急性胃炎" in hits[0].value["content"]
+    assert hits[0].value["disease"] == "急性胃炎"
+    assert hits[0].value["source"] == "inquiry"

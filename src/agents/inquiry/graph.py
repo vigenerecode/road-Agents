@@ -406,17 +406,57 @@ async def node_save_record(state: InquiryState, deps: InquiryDeps) -> dict:
     logger.info("节点⑨保存问诊记录 保存问诊记录 | patient_id={} diagnosis={} department={}",
                 patient_id, payload.primary_disease, payload.department)
 
-    await save_consultation_record(
-        patient_id=patient_id,
-        session_id=payload.session_id,
-        chief_complaint=chief_complaint,
-        diagnosis=payload.primary_disease,
-        department_name=payload.department,
-        urgency_level="normal",
-        db=deps.db_session,
-    )
-    logger.info("节点⑨保存问诊记录 问诊记录保存完成，流程结束")
+    try:
+        await save_consultation_record(
+            patient_id=patient_id,
+            session_id=payload.session_id,
+            chief_complaint=chief_complaint,
+            diagnosis=payload.primary_disease,
+            department_name=payload.department,
+            urgency_level="normal",
+            db=deps.db_session,
+        )
+        logger.info("节点⑨保存问诊记录 问诊记录保存完成")
+    except Exception as e:
+        logger.warning("节点⑨保存问诊记录 PostgreSQL 写入失败: {}", e)
+
+    # 长期记忆写回：有条件（高置信 + 非强制结束 + 有 patient_id）
+    await _write_back_memory(state, deps)
+    logger.info("节点⑨保存问诊记录 流程结束")
     return {"phase": InquiryPhase.END}
+
+
+async def _write_back_memory(state: InquiryState, deps: InquiryDeps) -> None:
+    """将高置信度问诊结论写回长期记忆（Chroma）。失败不阻断主流程。"""
+    payload = state.handoff_payload
+    patient_id = state.patient_context.patient_id
+    if deps.store is None or not payload or not patient_id:
+        return
+    if state.force_conclude or payload.primary_confidence < 0.70:
+        logger.info("记忆写回 跳过（force={} conf={:.2f}）",
+                    state.force_conclude, payload.primary_confidence)
+        return
+    content = (
+        f"既往问诊结论：{payload.primary_disease}"
+        f"（置信度{payload.primary_confidence:.2f}），"
+        f"主诉症状：{'、'.join(state.confirmed_symptoms[:5])}"
+    )
+    value = {
+        "content": content,
+        "disease": payload.primary_disease,
+        "confidence": payload.primary_confidence,
+        "source": "inquiry",
+        "timestamp": time.time(),
+    }
+    try:
+        await deps.store.aput(
+            ("users", str(patient_id), "memories"),
+            f"inquiry_{payload.session_id}",
+            value,
+        )
+        logger.info("记忆写回 已写入长期记忆 | disease={}", payload.primary_disease)
+    except Exception as e:
+        logger.warning("记忆写回 写入失败: {}", e)
 
 
 # src/agents/inquiry/graph.py （续）
