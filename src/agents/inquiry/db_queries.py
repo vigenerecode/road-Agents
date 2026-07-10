@@ -61,7 +61,7 @@ async def load_patient_context(
                 medical_history.append(c.diagnosis)
 
         return PatientContext(
-            patient_id=patient_id,
+            patient_id=str(patient_id),
             age=patient.age,
             gender=patient.gender,
             allergy_history=allergy_history,

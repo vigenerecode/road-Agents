@@ -1,6 +1,8 @@
 # 读取环境变量
-from pydantic_settings import BaseSettings
 from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     APP_NAME: str = "tiangong-agent"
@@ -34,6 +36,9 @@ class Settings(BaseSettings):
     VECTOR_BACKEND: str = "chroma"
     VECTOR_STORE_PATH: str = "data/chroma"
     VECTOR_EMBEDDING_DIM: int = 1024
+    MEMORY_RECALL_LIMIT: int = Field(default=5, ge=1, le=20)
+    MEMORY_RECALL_MIN_SCORE: float = Field(default=0.60, ge=0.0, le=1.0)
+    MEMORY_DECAY_HALF_LIFE_DAYS: float = Field(default=180.0, gt=0.0, le=3650.0)
 
     # Neo4j
     NEO4J_URI: str = "bolt://localhost:7687"

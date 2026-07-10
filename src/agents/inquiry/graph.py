@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 import json
+import time
 from typing import Any
 
 from loguru import logger
@@ -10,13 +11,12 @@ from langchain_community.embeddings import DashScopeEmbeddings
 from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, END
 
-from src.infra.vector_store import get_vector_store
-import time
 from src.infra.chroma_store import ChromaStore
 from src.infra.neo4j_client import get_neo4j_driver
+from src.infra.vector_store import get_vector_store
 from src.core.config import get_settings
 from src.agents.inquiry.state import (
-    InquiryState, InquiryPhase, InquiryHandoffPayload, PatientContext
+    InquiryState, InquiryPhase, InquiryHandoffPayload, LongTermMemory, PatientContext
 )
 from src.agents.inquiry.symptom_normalizer import (
     normalize_symptoms, humanize_symptoms
@@ -47,10 +47,83 @@ class InquiryDeps:
 # 节点函数（每个节点接收 state，返回 state 的部分更新）
 # ════════════════════════════════════════════════════════════════════════
 
+def _database_patient_id(user_id: str | None) -> int | None:
+    """Convert an account identity to the optional numeric HIS patient ID."""
+    if not user_id:
+        return None
+    try:
+        return int(user_id)
+    except (TypeError, ValueError):
+        logger.debug("用户 {} 未绑定数字 patient_id，跳过 PostgreSQL 患者查询", user_id)
+        return None
+
+
+def _latest_user_query(state: InquiryState) -> str:
+    for message in reversed(state.messages):
+        if isinstance(message, HumanMessage) and isinstance(message.content, str):
+            query = message.content.strip()
+            if query:
+                return query
+    return ""
+
+
+def _merge_memories(
+    existing: list[LongTermMemory],
+    recalled: list[LongTermMemory],
+) -> list[LongTermMemory]:
+    merged: dict[str, LongTermMemory] = {}
+    for memory in [*existing, *recalled]:
+        content = memory.content.strip()
+        if content:
+            merged[content] = memory.model_copy(update={"content": content})
+    return list(merged.values())
+
+
+async def _recall_long_term_memories(
+    state: InquiryState,
+    deps: InquiryDeps,
+) -> list[LongTermMemory]:
+    existing = list(state.patient_context.long_term_memories)
+    user_id = state.patient_context.patient_id
+    query = _latest_user_query(state)
+    if deps.store is None or not user_id or not query:
+        return existing
+
+    try:
+        hits = await deps.store.asearch(
+            ("users", user_id, "memories"),
+            query=query,
+            limit=settings.MEMORY_RECALL_LIMIT,
+        )
+    except Exception as exc:
+        logger.warning("节点①加载患者上下文 长期记忆召回失败: {}", exc)
+        return existing
+
+    recalled: list[LongTermMemory] = []
+    for hit in hits:
+        score = hit.score
+        if score is None or score < settings.MEMORY_RECALL_MIN_SCORE:
+            continue
+        value = hit.value if isinstance(hit.value, dict) else {}
+        try:
+            memory = LongTermMemory.model_validate(value)
+        except (TypeError, ValueError):
+            continue
+        if memory.content.strip():
+            recalled.append(memory)
+    logger.info(
+        "节点①加载患者上下文 召回长期记忆 {}/{} 条 | min_score={:.2f}",
+        len(recalled),
+        len(hits),
+        settings.MEMORY_RECALL_MIN_SCORE,
+    )
+    return _merge_memories(existing, recalled)
+
+
 async def node_load_context(state: InquiryState, deps: InquiryDeps) -> dict:
     """
     节点①：加载患者上下文。
-    从 PostgreSQL 加载既往病史，从 Milvus 加载长期记忆。
+    从 PostgreSQL 加载既往病史，从 Chroma 加载长期记忆。
     仅在第一轮（round==0）执行，后续轮次跳过。
     """
     if state.round > 0:
@@ -61,24 +134,23 @@ async def node_load_context(state: InquiryState, deps: InquiryDeps) -> dict:
                 state.patient_context.patient_id, state.session_id)
 
     from src.agents.inquiry.db_queries import load_patient_context
-    # user_id 即 patients.id，前端传来的是字符串，转 int 后查患者档案
-    patient_id = int(state.patient_context.patient_id) if state.patient_context.patient_id else None
+    # 账号 user_id 作为记忆 namespace；只有数字 ID 才用于查询 HIS/PostgreSQL。
+    patient_id = _database_patient_id(state.patient_context.patient_id)
     # 从HIS查询患者信息和就诊记录
     patient_ctx = await load_patient_context(
         patient_id=patient_id,
         db=deps.db_session,
     )
 
-    ## TODO 从Milvus加载长期记忆
-
+    long_term_memories = await _recall_long_term_memories(state, deps)
 
     merged_ctx = PatientContext(
-        patient_id=state.patient_context.patient_id,  # 保持 str，贯穿整个流程
+        patient_id=state.patient_context.patient_id,
         age=patient_ctx.age,
         gender=patient_ctx.gender,
         allergy_history=patient_ctx.allergy_history,
         medical_history=patient_ctx.medical_history,
-        long_term_memories=state.patient_context.long_term_memories,
+        long_term_memories=long_term_memories,
     )
     logger.info("节点①加载患者上下文 上下文加载完成 | age={} gender={} medical_history={} allergy={}",
                 merged_ctx.age, merged_ctx.gender,
@@ -400,8 +472,8 @@ async def node_save_record(state: InquiryState, deps: InquiryDeps) -> dict:
     from src.agents.inquiry.db_queries import save_consultation_record
     payload = state.handoff_payload
     chief_complaint = "、".join(state.confirmed_symptoms[:5])
-    # user_id 即 patients.id，转 int 后写入外键
-    patient_id = int(payload.patient_id) if payload.patient_id else None
+    # 数字账号 ID 可映射到 patients.id；其他账号仍可使用长期记忆。
+    patient_id = _database_patient_id(payload.patient_id)
 
     logger.info("节点⑨保存问诊记录 保存问诊记录 | patient_id={} diagnosis={} department={}",
                 patient_id, payload.primary_disease, payload.department)
@@ -446,6 +518,7 @@ async def _write_back_memory(state: InquiryState, deps: InquiryDeps) -> None:
         "disease": payload.primary_disease,
         "confidence": payload.primary_confidence,
         "source": "inquiry",
+        "memory_type": "episodic",
         "timestamp": time.time(),
     }
     try:
@@ -587,7 +660,7 @@ async def run_inquiry(
     deps: InquiryDeps,
     existing_state: InquiryState | None = None,
     user_id: str | None = None,
-    long_term_memories: list[str] | None = None,
+    long_term_memories: list[str | LongTermMemory] | None = None,
 ) -> tuple[str, InquiryState]:
     """
     执行一轮问诊对话。
@@ -598,7 +671,7 @@ async def run_inquiry(
         deps              : 依赖注入容器
         existing_state    : 上一轮的状态（多轮对话时传入）
         user_id           : 来自 UserContext 的用户 ID，贯穿整个问诊流程
-        long_term_memories: Supervisor 从 Milvus 检索到的长期记忆摘要
+        long_term_memories: 调用方传入的 Chroma 长期记忆上下文
 
     Returns:
         (assistant_reply, new_state)

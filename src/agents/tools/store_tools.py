@@ -32,7 +32,12 @@ async def save_memory(
     await runtime.store.aput(
         namespace=("users", user_id, "memories"),
         key=key,
-        value={"content": content, "timestamp": time.time()},
+        value={
+            "content": content,
+            "timestamp": time.time(),
+            "source": "manual",
+            "memory_type": "semantic",
+        },
     )
     return f"已记住：{content}"
 

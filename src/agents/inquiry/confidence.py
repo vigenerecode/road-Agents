@@ -1,24 +1,54 @@
 # src/agents/inquiry/confidence.py
 
 from __future__ import annotations
+import time
+
+from src.core.config import get_settings
 from src.agents.inquiry.state import CandidateDisease, PatientContext
+
+
+settings = get_settings()
+LONG_TERM_MEMORY_MAX_BONUS = 0.10
+
+
+def _long_term_memory_bonus(
+    disease_name: str,
+    patient_context: PatientContext,
+    now_ts: float,
+) -> float:
+    bonuses: list[float] = []
+    for memory in patient_context.long_term_memories:
+        if disease_name not in memory.content:
+            continue
+        if memory.memory_type == "semantic" or memory.timestamp is None:
+            bonuses.append(LONG_TERM_MEMORY_MAX_BONUS)
+            continue
+
+        age_seconds = max(0.0, now_ts - memory.timestamp)
+        age_days = age_seconds / 86_400
+        decay_factor = 2 ** (-age_days / settings.MEMORY_DECAY_HALF_LIFE_DAYS)
+        bonuses.append(LONG_TERM_MEMORY_MAX_BONUS * decay_factor)
+    return max(bonuses, default=0.0)
 
 
 def apply_context_weights(
     candidates: list[CandidateDisease],
     patient_context: PatientContext,  # 患者上下文
     denied_symptoms: list[str],
+    now_ts: float | None = None,
 ) -> list[CandidateDisease]:
     """
     在基础置信度上叠加上下文权重，返回重新排序后的候选疾病列表。
 
     权重规则（来自设计文档）：
       +0.15  用户有该疾病的既往病史（PostgreSQL medical_history）
-      +0.10  长期记忆中有相关记录（Milvus long_term_memories）
+      +0.10  长期记忆中有相关记录；episodic 记忆按日期指数衰减
       +0.05  用户年龄/性别与该疾病易感人群匹配（Patient 表 easy_get 字段）
       -0.20  用户明确否认该疾病的核心症状
              （核心症状 = 只属于该疾病、不属于其他候选疾病的独有症状）
     """
+    effective_now = time.time() if now_ts is None else now_ts
+
     # 计算每个症状出现在几个候选疾病中（用于判断"核心症状"）
     symptom_disease_count: dict[str, int] = {}
     for c in candidates:
@@ -34,11 +64,8 @@ def apply_context_weights(
                 score += 0.15
                 break
 
-        # +0.10 长期记忆命中
-        for memory in patient_context.long_term_memories:
-            if c.name in memory:
-                score += 0.10
-                break
+        # 长期记忆命中：semantic 保持 +0.10，episodic 按配置半衰期衰减。
+        score += _long_term_memory_bonus(c.name, patient_context, effective_now)
 
         # +0.05 易感人群匹配（简化实现：暂用年龄段粗匹配，后续可接 easy_get 字段）
         # 此处预留接口，实际匹配逻辑需结合 Disease.easy_get 字段内容

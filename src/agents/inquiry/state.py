@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 from enum import Enum
-from typing import Annotated
-from pydantic import BaseModel, Field
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 from langgraph.graph.message import add_messages
 from langchain_core.messages import BaseMessage
 # from langgraph.graph import START,END
@@ -31,19 +32,56 @@ class CandidateDisease(BaseModel):
     complications: list[str] = Field(default_factory=list)  # ACOMPANY_WITH 关系
 
 
+class LongTermMemory(BaseModel):
+    """结构化长期记忆；兼容 Redis 旧状态中的裸字符串。"""
+
+    content: str = Field(min_length=1)
+    timestamp: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    confidence: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        allow_inf_nan=False,
+    )
+    source: str = "legacy"
+    memory_type: Literal["episodic", "semantic"] = "semantic"
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_value(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return {
+                "content": value,
+                "source": "legacy",
+                "memory_type": "semantic",
+            }
+        if isinstance(value, dict) and "memory_type" not in value:
+            normalized = dict(value)
+            normalized["memory_type"] = (
+                "episodic" if normalized.get("source") == "inquiry" else "semantic"
+            )
+            return normalized
+        return value
+
+
 # ── 患者上下文（从外部系统加载） ─────────────────────────────────────────
 class PatientContext(BaseModel):
-    patient_id: int | None = None
+    patient_id: str | None = None
     age: int | None = None
     gender: str | None = None                 # "男" / "女"
     allergy_history: list[str] = Field(default_factory=list)
     medical_history: list[str] = Field(default_factory=list)     # 既往病史
-    long_term_memories: list[str] = Field(default_factory=list)  # Milvus 长期记忆摘要
+    long_term_memories: list[LongTermMemory] = Field(default_factory=list)
+
+    @field_validator("patient_id", mode="before")
+    @classmethod
+    def normalize_legacy_patient_id(cls, value: Any) -> Any:
+        return str(value) if isinstance(value, int) and not isinstance(value, bool) else value
 
 
 # ── 移交数据包（传给 Inquiry Worker Agent） ──────────────────────────────
 class InquiryHandoffPayload(BaseModel):
-    patient_id: int | None = None
+    patient_id: str | None = None
     patient_context: dict = Field(default_factory=dict)
     confirmed_symptoms: list[str] = Field(default_factory=list)
     denied_symptoms: list[str] = Field(default_factory=list)
@@ -55,6 +93,11 @@ class InquiryHandoffPayload(BaseModel):
     recommended_checks: list[str] = Field(default_factory=list)
     total_rounds: int = 0
     session_id: str = ""
+
+    @field_validator("patient_id", mode="before")
+    @classmethod
+    def normalize_legacy_patient_id(cls, value: Any) -> Any:
+        return str(value) if isinstance(value, int) and not isinstance(value, bool) else value
 
 
 # ── 主状态对象：在 LangGraph 节点间流转的"黑板" ──────────────────────────
