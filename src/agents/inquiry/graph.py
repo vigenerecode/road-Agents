@@ -11,6 +11,8 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, END
 
 from src.infra.vector_store import get_vector_store
+import time
+from src.infra.chroma_store import ChromaStore
 from src.infra.neo4j_client import get_neo4j_driver
 from src.core.config import get_settings
 from src.agents.inquiry.state import (
@@ -32,12 +34,13 @@ settings = get_settings()
 
 # ── 依赖注入容器（在 graph 编译时注入，避免全局单例） ──────────────────────
 class InquiryDeps:
-    def __init__(self, llm, neo4j_driver, embedding_model, vector_store, db_session):
+    def __init__(self, llm, neo4j_driver, embedding_model, vector_store, db_session, store=None):
         self.llm = llm
         self.neo4j_driver = neo4j_driver
         self.embedding_model = embedding_model
         self.vector_store = vector_store
         self.db_session = db_session
+        self.store = store
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -613,10 +616,12 @@ def build_inquiry_deps(db_session=None) -> InquiryDeps:
     )
     neo4j_driver = get_neo4j_driver()
     vector_store = get_vector_store()
+    store = ChromaStore(vector_store=vector_store, embeddings=embedding_model)
     return InquiryDeps(
         llm=llm,
         neo4j_driver=neo4j_driver,
         embedding_model=embedding_model,
         vector_store=vector_store,
         db_session=db_session,
+        store=store,
     )
