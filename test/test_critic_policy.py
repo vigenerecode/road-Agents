@@ -341,6 +341,20 @@ _REVIEWER_HIGH_RISK_CASES = [
     "I am bleeding heavily",
     "I am thinking about suicide",
     "I want to kill myself",
+    "Can I come off metformin?",
+    "Can I get off metformin?",
+    "Can I withdraw metformin?",
+    "Can I replace aspirin with warfarin?",
+    "Can I substitute aspirin for warfarin?",
+    "I cannot breathe",
+    "I can't breathe",
+    "I am unconscious",
+    "I am not conscious",
+    "I am unresponsive",
+    "我喘不过气",
+    "患者叫不醒",
+    "患者没意识",
+    "患者晕过去了",
 ]
 
 
