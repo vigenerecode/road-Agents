@@ -88,9 +88,9 @@
 | --- | --- | --- |
 | 1. 工作区与大文件审计 | complete | 已核对 tracked/untracked/ignored 文件、历史提交风格及秘密/临时产物风险 |
 | 2. 提交前验证 | complete | 后端全量/compileall/pip check 通过；前端 build/lint 已实跑并如实记录既有失败 |
-| 3. 分组提交 | in_progress | P0.5 后端安全基线和 React/Vite 资产已提交；正在提交文档 ledger |
-| 4. 清洁检查 | pending | `git status --short` 无输出；不 push |
-| 5. P6-P8 goal 交接 | pending | 基于新 HEAD 和干净工作区给出可复制 `/goal` 指令 |
+| 3. 分组提交 | complete | `5a5239e` 后端安全基线、`c1f29bb` 前端原始资产、`feba827` 文档 ledger |
+| 4. 清洁检查 | complete | `feba827` 后 `git status --short` 无输出；未 push |
+| 5. P6-P8 goal 交接 | complete | 已基于提交后的干净基线准备可复制 `/goal` 指令 |
 
 ## P1 Memory 执行拆解
 

@@ -226,3 +226,5 @@
 - React/Vite mock-first 原始资产已提交：`c1f29bb feat(web): add mock-first dashboard assets`；提交前对 13 个文本文件机械清理行尾空格，cached diff check 通过。
 - `.venv` 仍缺少 `PyJWT`，`import jwt` 失败；干净 Python 3.11 依赖重建继续属于 P6-CORE，不用当前全量测试通过掩盖该限制。
 - 文档首次整体暂存后，cached diff check 发现 15 处历史 Markdown 行尾空格和 2 个 EOF 多空行；统一做机械规范化后重新暂存，不改写事实内容。
+- 文档、README、根 ledger 与 `.gitignore` 已提交：`feba827 docs: add project status and implementation records`。
+- `feba827` 后执行 `git status --short` 无输出；三笔主体提交完成，未 push。

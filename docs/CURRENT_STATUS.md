@@ -8,7 +8,7 @@
 
 项目当前定位是医疗 Agentic Workflow 与受控 Tool-Augmented RAG 后端，不是完全自主多 Agent，也不是已完成临床验证的医疗系统。
 
-版本与资产边界：P0.5 后端安全基线已提交为 `5a5239e`；React/Vite mock-first 资产已作为独立原始资产提交为 `c1f29bb`。`app/` 与 `app.zip` 尚未接入 FastAPI 主链路，且当前 TypeScript build/lint 未通过，不构成已完成前端或 AI 全栈能力。仓库存在已跟踪的 `简历话术.docx`，本轮事实审查仍以 Markdown、源码和测试为主。
+版本与资产边界：P0.5 后端安全基线已提交为 `5a5239e`；React/Vite mock-first 资产已作为独立原始资产提交为 `c1f29bb`；项目状态、计划与执行 ledger 已提交为 `feba827`。`app/` 与 `app.zip` 尚未接入 FastAPI 主链路，且当前 TypeScript build/lint 未通过，不构成已完成前端或 AI 全栈能力。仓库存在已跟踪的 `简历话术.docx`，本轮事实审查仍以 Markdown、源码和测试为主。
 
 P0.5 安全与事实基线已完成实现、验收和提交。第一轮实现后的 Judge、处方、framework/Drug、错误目录、legacy replay 和真实 Uvicorn access log 缺口均已按 TDD 修复；最终独立 reviewer 对该后端基线给出 `READY`，Critical/Important 代码问题为 0。
 
@@ -98,6 +98,7 @@ P05-H：已完成并提交（`5a5239e`）
 - P0.5 后端提交：`5a5239e fix(safety): harden medical evidence boundaries`；未推送。
 - 前端原始资产提交：`c1f29bb feat(web): add mock-first dashboard assets`；`npm ci` 成功，但 `npm run build` 因既有类型契约漂移失败，`npm run lint` 为 74 errors/24 warnings，npm 报告 20 个依赖漏洞；不得写成可用前端。
 - 本轮未读取、删除或重写历史私有 trace/log/data。
+- `feba827` 后 `git status --short` 无输出；提交均保留在本地分支，未 push。
 
 ## 文档治理规则
 
