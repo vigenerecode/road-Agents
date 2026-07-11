@@ -1,0 +1,228 @@
+# 执行进度
+
+## 2026-07-10
+
+- 已确认本次没有 DOCX，全部读取 `docs/` Markdown。
+- 已枚举 `docs/`，发现新增 memory-loop 设计、计划、进度和实现日志。
+- 已创建本次调研的 `task_plan.md`、`findings.md`、`progress.md`。
+- 已读取最新实施日志、memory-loop 文档、简历版本、风险地图和旧审计报告。
+- 发现文档状态冲突：P0-P3 在实施日志中已完成，但风险地图仍按未实现处理；下一步改用源码和测试裁决。
+- 已读取 Tool Registry、ReAct Runner、Knowledge Agent、chat 路由和 memory-loop 关键代码。
+- 已实跑全量测试：`49 passed, 3 skipped, 1 warning`。
+- 已确认 ReAct Runner 尚未接入 `/api/v1/chat` 主路径，memory 仅完成写回，召回加权尚未完成。
+- 已确认当前没有前端工程；report/drug/operation Worker 的工具列表为空，不足以支撑“AI 全栈”和“所有 Worker 已复用工具层”的表述。
+- 已确认 README 与依赖仍有 Milvus 历史残留，需要作为文档和依赖治理任务处理。
+- 已用 AnySearch 定向复核字节、阿里、腾讯牛客原始面经，并将来源和高频题写入 `findings.md`。
+- 已检查简历题库和路线文档，确认多份旧话术仍把计划项写成已实现项；最终报告会明确列出不可直接使用的文档。
+- 已确认 `test_memory_loop.py` 仅覆盖 Store 注入和高置信写回，Memory 负向分支与端到端召回加权仍无测试。
+- 已完成第二轮 AnySearch 精确 URL 检索，补齐字节的差异化/评估/Memory 问题和阿里的 BM25/RAGAS/向量库选型问题。
+- 已进入最终报告编写阶段，结论将以当前源码和 `49 passed, 3 skipped` 为准。
+- 已创建 `docs/resume-interview/09-current-audit-and-improvement-plan.md`，包含源码审计、逐条简历判断、真实五条文案、出彩度评分、AnySearch 面试题和 P0-P7 执行计划。
+- 已重写 `docs/resume-interview/01-resume-versions.md`，删除 Milvus/RAGAS/完整 Memory 闭环等超前主张。
+- 已更新 `docs/resume-interview/README.md`，将 `09` 标记为最新事实基线，并说明 `07/08` 是历史计划/日志。
+- 已验证最终报告中的本地 Markdown 链接全部存在。
+- 已使用 `.venv\Scripts\python.exe -m pytest -q` 复跑：`49 passed, 3 skipped, 1 warning in 7.39s`。
+- 已确认 `.gitignore:74` 忽略整个 `docs/`；最终报告已记录该版本控制风险，本轮不修改既有忽略策略。
+- 规划五个阶段已全部完成。
+
+## 错误记录
+
+| 错误 | 次数 | 处理 |
+| --- | --- | --- |
+| 读取不存在的 `test/conftest.py` | 1 | 确认仓库没有该文件；改用现有测试内联 fixture，不重复读取 |
+| 第三个只读日志审查子 agent 流式连接中断 | 1 | 已有 privacy 子 agent 覆盖关键日志面；主线程继续全仓扫描与哨兵测试 |
+| 日志测试导入 auth 模块时 `.venv` 缺少 `PyJWT` | 1 | 不临时安装依赖；改用全 `src/` AST `print` 门禁覆盖 JWT/auth，依赖收敛留给 P6-core |
+| 并行读取模板命令返回 exit code 1 | 1 | 改用明确存在性检查和独立读取，不重复原命令 |
+| AnySearch `batch_search` 传入 8 条查询，超过上限 5 | 1 | 拆成 5 条和 3 条两批执行 |
+| 并行 `rg` 中“无匹配”返回 exit code 1，导致 Promise.all 整批中止 | 2 | 恢复会话后误重复一次；后续禁止把可能无匹配的 `rg` 放入 Promise.all，改为顺序调用并显式接受 exit 1 |
+| 对不存在的 `data/traces` 直接执行 `rg` 导致组合读取提前结束 | 1 | 不读取或改写历史 trace；后续只用测试临时目录构造 v1 fixture，并在扫描前先做存在性检查 |
+| PowerShell `rg` 正则中混用单双引号导致解析错误 | 1 | 不重复该命令；拆成简单固定模式或使用 `Select-String`，避免 shell 先解释正则引号 |
+| 最终 manifest 内联 Python 的 stale 正则经多层转义后编译失败 | 1 | 不重复正则方案；改用固定字符串包含检查，路径提取沿用已验证脚本 |
+| AnySearch 技能目录不是 Git 仓库，无法用 `git status` 校验脚本来源 | 1 | 记录脚本 SHA-256、大小和修改时间；继续使用已安装 runtime 配置 |
+| AnySearch 提取字节/腾讯动态招聘页时 14 个代理均失败 | 1 | 使用 AnySearch 搜索结果中的官方页面摘要和链接，不重复提取 |
+| AnySearch 提取 LangGraph Memory 页面超过 3 MiB 限制 | 1 | 改用成功提取的官方 Persistence 页面，其已覆盖 Checkpointer/Store 定义 |
+| 直接执行裸 `pytest` 命中 Anaconda base，缺少项目依赖并出现 11 个收集错误 | 1 | 定位 `.venv` Python 3.11.9，改用 `.venv\Scripts\python.exe -m pytest -q` 后全量通过 |
+| 独立 reviewer 外部模型连接断开 | 1 | 关闭等待；如实记录未形成审查结论，改用源码自审、全量测试和 diff 检查验收 |
+| 历史文档横跨多个文件的补丁因 `resume-audit-and-plan.md` 标题与假设不一致被原子拒绝 | 1 | 读取真实标题后拆成两个小补丁，确认失败补丁未产生部分写入 |
+| P0.5 文档收尾补丁对 roadmap lifespan 原文假设不一致，被原子拒绝 | 1 | 确认无部分写入；读取真实句子后拆分为状态文档补丁和 roadmap 小补丁 |
+| `git diff --check` 发现根 README 新替换行保留两个尾随空格 | 1 | 用 `apply_patch` 删除尾随空格并重新执行检查 |
+
+## 最终产出
+
+- `docs/resume-interview/09-current-audit-and-improvement-plan.md`
+- `docs/resume-interview/01-resume-versions.md`
+- `docs/resume-interview/README.md`
+
+## P1 Memory 执行
+
+- 复核发现历史进度记录的 Task 3 commit `26cff98` 实际不存在，按当前分支重新补测试。
+- 按 TDD 完成低置信、force_conclude、匿名、Store 异常写回守卫。
+- 实现 Chroma 跨会话召回、最新用户 query、原始 user namespace、score 过滤、去重和失败降级。
+- 用户补充日期衰减要求后，引入结构化 `LongTermMemory`：episodic 180 天半衰，semantic 不衰减。
+- 补旧 Redis 状态迁移和损坏 timestamp/confidence 数据拦截。
+- 提交：`8ece187 feat(memory): complete recall loop with temporal decay`。
+- 验证：`.venv\Scripts\python.exe -m pytest -q` -> `68 passed, 3 skipped, 1 warning in 3.43s`。
+
+## AnySearch 进度
+
+- 已调用 `get_sub_domains(code,business)`，确认可用垂直域为 `business.jobs` 与 `code.doc` 等。
+- 已完成通用搜索、精确 URL 复核和官方岗位交叉验证。
+- 第一轮输出过长后改为每批最多 5 条并限制结果数，可靠问题与来源已写入 `findings.md` 和最终报告。
+
+## P2 Knowledge ReAct 主路径执行
+
+- 完成 `react|framework` 配置、统一 Knowledge 执行入口和默认 react 模式。
+- 完成 `call_knowledge_agent` 的 ToolRuntime 上下文接线；模型参数未暴露 runtime。
+- 抽取 framework/Registry 共用角色策略；patient 在两模式都看不到 SQL 和处方工具。
+- 完成 chat -> fake Supervisor -> 实际 Worker tool 的离线 API 集成测试。
+- Trace 测试先失败于事件列表为空；增加 `runner_start / mode=react` 后转绿。
+- 代码审查发现 SSE `astream` 漏传 context；新增失败测试复现 `NoneType.user_id`，补上下文后转绿。
+- 针对用户此前访问 `/` 看到 404 的问题，新增根路由失败测试和 API 服务发现响应；项目仍无前端。
+- P2 专项：`17 passed`；Memory：`21 passed`。
+- `compileall` 通过；全量：`80 passed, 3 skipped, 1 warning in 3.92s`。
+- Python 3.11.9 下 Uvicorn 已启动在 `http://127.0.0.1:8080`；`/`、`/health`、`/docs`、`/openapi.json` 均返回 200。
+- Docker Desktop 未启动；MinIO/Neo4j 探测失败后应用可降级启动，但 MinIO 探测约拖慢 30 秒。
+- `curl.exe` 受本机代理影响曾返回 502；使用 `--noproxy "*"` 后确认应用实际返回 200。
+- 下一步：P3 golden dataset 与三层 Benchmark baseline。
+
+## 2026-07-11 完成事项归档
+
+- 复核 `task_plan.md`、`findings.md`、`progress.md` 和 P2 执行记录。
+- 发现中断后 `8080` 已不再监听，修正文档中的“当前服务运行中”过期状态。
+- 重新执行 `compileall`：通过。
+- 重新执行全量测试：`80 passed, 3 skipped, 1 warning in 10.27s`。
+- 重新执行 `git diff --check`：通过，仅有 Windows LF/CRLF 提示。
+- 新建 `docs/resume-interview/10-completed-work-record-2026-07-11.md`，汇总 P1/P2 完成项、日期衰减、TDD 过程、验证、命令和限制。
+- 更新 `docs/resume-interview/README.md`、`08-implementation-log.md` 和 P2 进度文档。
+- 独立 reviewer 调用因外部模型连接断开失败；已如实记录，未声称审查通过。
+
+## P3 Benchmark 设计阶段
+
+- 已启用 brainstorming/evaluation 流程，设计批准前不修改生产代码。
+- 已读取 P3 原计划：30-50 条 golden dataset，检索/生成/Agent 三层指标，输出 JSON 和 Markdown。
+- 已确认仓库当前没有 Benchmark 实现或数据集。
+- 已确认 ReActResult、ToolResult 和 Trace 已具备 Agent 层指标所需的大部分字段。
+- 尝试用 PowerShell 解析 47 MB `medical.json` 超时；下一步改用高效 JSON 解析检查数据形状，不重复同一失败方式。
+- 待确认第一版是否允许依赖真实 LLM/Redis/Neo4j；该选择会决定 Benchmark 是 CI 可跑还是只能手工运行。
+- Python 解析确认 `medical.json` 是 JSONL，之前 PowerShell 超时不是文件损坏；单个 `json.loads` 报 Extra data 是格式不匹配。
+- Chroma 实查无 collection，不能把当前环境包装成已有检索 baseline。
+- 已读取 Trace、ToolResult、doc_rag 和 vector store 契约，确认 Agent 指标可离线计算，检索指标需要真实 hit ID。
+- 用户确认采用最小离线 MVP，不接真实模型，完成后继续 P4 Evidence Critic。
+- 已写设计：`docs/superpowers/specs/2026-07-11-benchmark-mvp-design.md`。
+- 设计限定 12 条样例、确定性指标、JSON/Markdown 报告；fixture 必须标记为非系统 baseline。
+- 已完成 placeholder/矛盾/范围自检，未发现 TBD/TODO。
+- 设计文件受 `.gitignore:74` 的 `docs` 规则影响，已落盘但未强制加入 Git。
+- 首次新增实施计划时补丁中一行命令缺少 `+` 前缀，`apply_patch` 原子拒绝且未写入文件；改为分段创建，避免重复同一失败。
+- 第二次超长补丁仍因另一行 Git 命令漏前缀被原子拒绝；第三次改用短版完整计划后成功。
+- 实施计划已写入 `docs/superpowers/plans/2026-07-11-benchmark-mvp.md`，placeholder 扫描通过。
+- 用户已明确要求执行，选择当前会话 inline execution。
+- 当前为普通 checkout 的 `feat/memory-loop` 分支；因 P2 tracked 改动尚未 checkpoint，本轮不另建 worktree，避免状态拆分。
+- P2 checkpoint 前复跑：`80 passed, 3 skipped, 1 warning in 7.20s`，compileall/diff check 通过。
+- 仅暂存计划中的 12 个 P2 路径，根目录规划文件与 ignored docs 未进入 index。
+- P2 提交：`742ca56 feat(knowledge): route supervisor worker through ReAct mode`。
+- Benchmark models 首次测试按预期在 `ModuleNotFoundError: src.evaluation` 红灯。
+- 实现 case/observation/metadata Pydantic 契约，专项 `10 passed`。
+- 数据契约提交：`dcfe330 feat(eval): add benchmark data contracts`。
+- Metrics 首次测试按预期在 `ModuleNotFoundError: src.evaluation.metrics` 红灯。
+- 实现工具选择、检索、nearest-rank 延迟和规则合规指标；专项 `15 passed`，前两组共 `25 passed`。
+- sandbox 收紧后普通 `git add` 因 `.git/index.lock Permission denied` 失败；按权限流程提升，仅暂存两项 metrics 文件。
+- Metrics 提交：`ad53e7e feat(eval): add deterministic benchmark metrics`。
+- Runner 首次测试按预期在 `ModuleNotFoundError: src.evaluation.report` 红灯。
+- 实现 JSONL 逐行校验、跨文件一致性、部分运行、指标聚合、JSON/Markdown 报告。
+- 自审发现空数据集会误报 complete，补失败测试后让 loader 拒绝空数据集。
+- Runner 专项 `12 passed`，Benchmark 三组共 `37 passed`，新增模块 compileall 通过。
+- Runner 提交：`baac7e4 feat(eval): add offline benchmark runner`。
+- 按用户要求收缩范围，不再扩展 Benchmark；一次性加入 12 条数据、fixture 和 CLI。
+- CLI 成功生成 fixture 报告，coverage=1.0、complete_run=true，并显示越权率、timeout/fallback 与 retrieval not_evaluated。
+- Benchmark 专项 `40 passed`；全量 `120 passed, 3 skipped, 1 warning in 7.46s`；compileall/diff check 通过。
+- MVP 提交：`515a63d feat(eval): add benchmark MVP dataset and CLI`。
+- P3 只标记“MVP 框架完成”，不声称真实系统 baseline 已建立。
+
+## P4 Evidence Critic MVP
+
+- 按用户要求快速进入下一阶段，不增加第二个 judge LLM。
+- 新增 5 个 critic 测试，首次按预期因模块不存在红灯。
+- 实现规则动作：有成功证据 finalize；有替代工具 retrieve_more；无替代证据 safe_fallback。
+- 更新旧回归契约：唯一工具失败后不再允许模型给无依据 final_answer，改为 `insufficient_evidence`。
+- P4 相关测试 `14 passed`；全量 `125 passed, 3 skipped, 1 warning in 7.33s`；compileall/diff check 通过。
+- 提交：`cc47f54 feat(knowledge): add rule-based evidence critic`。
+- 残余边界：direct final 无工具调用暂时放行，force_summary 未经过 Critic，尚无 claim-to-source 检查。
+
+## 2026-07-11 P4 独立 Critic 与 P6-P8 文档落地
+
+- 用户确认项目保持纯本地：不上传 GitHub，不建设 GitHub Actions，不补前端。
+- 用户确认 Milvus 完全退出目标架构，不再作为可选后端保留；Chroma 为唯一向量后端。
+- 复核本地实现，发现规则 Evidence Critic 只看计数；另有未测试、同模型、异常 fail-open 的 `hallucination_check.py`。
+- 复核 ToolResult、Trace 和 Benchmark 契约，确认独立 Critic 的前置条件是结构化 EvidencePacket，而不是单纯增加一个 LLM 调用。
+- 使用 AnySearch 检索 Anthropic 官方文章、CRITIC、自我纠错局限、MT-Bench Judge 偏差及医疗 Judge 研究。
+- 使用 Context7 核对 LangGraph evaluator-optimizer、conditional routing、RemainingSteps 和 subgraph 官方模式。
+- 向用户比较纯规则、全量在线独立 Critic、双层混合三种方案。
+- 用户确认双层混合方案：离线评估和 shadow 为主，只对高风险医疗回答在线拦截。
+- 当前开始写 P4 独立 Critic 设计、纯本地 P6-P8 路线，并同步现有 Markdown；本阶段不修改生产代码。
+- 已新增 `docs/superpowers/specs/2026-07-11-independent-critic-agent-design.md`，记录双层架构、EvidencePacket、风险分级、失败策略、shadow 校准和测试边界。
+- 已新增 `docs/resume-interview/11-local-p6-p8-roadmap.md`，将 P5 标记延期，并详细拆解 P6 去 Milvus、P7 本地运行加固和 P8 药物安全演示闭环。
+- 主文档完成后进入现有文档同步阶段，重点修复旧 P4 状态、Milvus 当前表述、CI/前端路线和过期下一步。
+- 已新增 `docs/superpowers/plans/2026-07-11-independent-critic-agent.md`，按 TDD 拆解 Critic 契约、工具证据、规则门禁、独立 evaluator、Runner、shadow Benchmark 和验证。
+- 已新增 `docs/superpowers/plans/2026-07-11-local-p6-p8.md`，按 TDD 拆解去 Milvus、数据库字段中性化、compose 瘦身、运行模式、PowerShell 脚本、trace 样例和药物安全 demo。
+- 已同步根 README、简历/面试 01-11、历史审计、Chroma 迁移记录和 improve-plan 三个跟踪文件。
+- 历史文档保留原过程，但顶部已标记为历史快照；当前执行入口统一指向 09、11 和两份 superpowers plan。
+- 全量测试 fresh run：`125 passed, 3 skipped, 1 warning in 10.38s`。
+- Markdown 验证通过：所有指定文件存在，本地相对链接存在，代码块成对，主文档无 TBD/TODO/待定等占位词。
+- `git diff --check` 通过，仅有 Windows LF/CRLF 提示。
+- 本轮只修改 Markdown；没有实现独立 Critic 或 P6-P8 生产代码。
+
+## 2026-07-11 P0.5 安全与事实基线阻断
+
+- 已恢复 `task_plan.md`、`findings.md`、`progress.md`，确认上一轮停在文档审计完成状态。
+- 已确认当前分支 `feat/memory-loop`；基线记录为 `125 passed, 3 skipped, 1 warning`，本轮开始前目标源码/测试无既有 diff。
+- 已保留既有脏工作区：`README.md`、`app/`、`app.zip` 及根目录规划文件。
+- 已完成六类问题的根因定位；采用严格 TDD，先由两个只读子 agent 并行设计 evidence/fail-closed 与 privacy/error 回归测试。
+- 当前进行 P05-A：收拢子 agent 结果并写实施计划与第一组失败测试。
+- 实施计划已写入 `docs/superpowers/plans/2026-07-11-p0-5-safety-baseline.md`，placeholder/type/范围自检通过。
+- P05-A 按 TDD 完成 `ToolPayload`/`ToolResult.evidence_count` 三态兼容语义、文档零命中显式计数、Runner 空证据门禁和 max-step 固定安全响应；专项 `26 passed`。
+- P05-A 保留 direct-final 旧兼容，不提前实现风险分类或完整 `EvidencePacket`。
+- P05-B 完成 Chroma 非变更型 `collection_count/status`、缺失 collection 查询不再静默创建、`/health/deps` 返回 `ready/collection_count/record_count/required_collections`；专项 `5 passed, 1 warning`。
+- 当前进入 P05-B 的 hallucination/fusion fail-closed 子项。
+- P05-B 完成 hallucination checker 异常/非法 JSON fail-closed、Fusion 不再返回未通过校验的草稿、Doc/Graph/Multi 显式空证据、max-step 禁止模型总结；相关专项 `31 passed`。
+- P05-C 将 `call_drug_agent` 改为固定安全说明并证明不调用 model-only Agent；Drug/路由/角色专项 `9 passed, 1 warning`。
+- P05-D 新增统一 `ApiError`/错误序列化、request trace ID、422/HTTP/500 handler、SSE 终止错误事件和健康依赖稳定错误码；API/health 专项 `6 passed, 1 warning`，旧路由回归 `7 passed, 1 warning`。
+- P05-E trace v2 仅保留 schema/trace/node/tool/status/latency/error/evidence/event code；raw ID、thought、arguments、observation 和异常 message 不再入内存/JSONL/replay；trace 专项 `9 passed`。
+- P05-E 删除生产 `print()`，对 audit、Memory/Worker、HTTP path、ToolExecutor、JWT/auth 源码和 trace 写盘失败增加 canary 门禁；全仓 logger AST 禁止直接引用敏感字段或原始异常对象；日志专项 `8 passed, 1 warning`。
+- 当前进入 P05-F：建立唯一 `docs/CURRENT_STATUS.md` evidence manifest 并清理 GMV 串项目内容。
+- 独立 evidence reviewer 回传 1 个 Critical、5 个 Important：Judge 字段宽松解析、处方零命中计数、Fusion NL2SQL 字符串证据、Doc/Graph 吞异常、Drug 模块级旁路、framework 回滚旁路。
+- 独立 privacy reviewer 确认 REST/SSE 主路径已无 traceback，但发现公开异常 message 注入、trace 内部名称仅正则、旧 v1 replay 再泄漏、health header 合同和 manifest/工作 ID 冲突。
+- 已将根计划统一为详细计划的 P05-A 至 P05-H；有开放审查项的工作重新标记为 `in_progress`，不沿用过早的 complete 状态。
+- 已派发一个唯一 evidence 实现子 agent 按 TDD 修复；另派发只读 privacy scope 子 agent 复核最小修复边界。共享工作区下不并发修改同一批文件，不提交、不推送。
+- README 已改为只指向 `docs/CURRENT_STATUS.md`，修正项目名，并如实标注 Report/Operation 原型与 Drug Worker 禁用边界。
+- `11-local-p6-p8-roadmap.md` 已删除过期的 `125 passed` 当前基线和“当前下一步”维护职责，保留为历史路线设计输入。
+- 先用 `git check-ignore -v docs/CURRENT_STATUS.md` 复现 manifest 被整目录忽略；随后将 `.gitignore` 收窄为“历史 docs 默认忽略、仅 `docs/CURRENT_STATUS.md` 例外”。验证 `git status` 只显示该 manifest，未放开其余历史文档。
+- Evidence 实现子 agent 已完成 7 类修复；主线程逐文件阅读 Judge、处方、Fusion、Doc/Graph、Drug、framework 和 Registry 注解实现，并独立重跑 7 个相关测试文件：`60 passed, 1 warning in 3.34s`。
+- Privacy 子 agent 确有工作：错误 catalog 与 ASGI canary 测试已落盘；主线程检查时 trace/replay 仍是旧正则中间态，已明确要求继续完成并在最终回传前实际跑 GREEN。
+- Docs 子 agent 的第二轮只读复核发现工作区存在未跟踪 React/Vite `app/` 与已跟踪 `简历话术.docx`，此前“无前端/无 DOCX”表述需要改为“未集成前端资产/仓库存在 DOCX”。
+- 已按复核修正文档边界：README/CURRENT_STATUS 明确 HEAD 后端、未提交 P0.5、未接入 `app/` 和已跟踪 DOCX；resume 索引不再复制路线；故事库修正 Registry/trace/节点说法；P6-P8 路线中的顺序块标为历史非权威。
+- 最终 code reviewer 继续发现并推动修复：direct Knowledge framework create/get、零证据处方底层报告、未知 evidence fallback、Judge unsupported_claims schema/语义、replay CLI 路径/traceback/UUID、feedback_id 日志和 Uvicorn raw access log。
+- 主线程最终合并安全专项：`113 passed, 1 warning`；真实 replay CLI help/missing-path 行为通过；真实 Uvicorn 子进程 canary URL 未泄漏。
+- Fresh 全量：`.venv\Scripts\python.exe -m pytest -q` -> `205 passed, 3 skipped, 1 warning in 5.86s`。
+- Fresh `compileall`、Python 源码泄漏扫描、文档污染扫描、45 条 manifest 路径/工作 ID 校验、Chroma readiness 实测和 `git diff --check` 均通过。
+- 最终独立 code review：Critical 0、Important 代码问题 0，当前 working-tree P0.5 行为 `READY`。唯一交付注意是关键新增源码/测试/manifest 仍 untracked；本轮按约束未提交、未推送。
+
+## 2026-07-11 Git 工作区收敛
+
+- 用户明确授权提交当前全部工作区内容，并要求提交后保持工作区干净；不包含 push 授权。
+- 当前起点：分支 `feat/memory-loop`，HEAD `cc47f54`。
+- tracked diff 为 55 个文件，约 `1832 insertions / 549 deletions`；另有 P0.5 新源码/测试、docs、根 ledger、React/Vite `app/` 和 `app.zip`。
+- 当前最大未跟踪文件为 `app/package-lock.json`（约 342 KB）和 `app.zip`（约 321 KB），未发现需要 Git LFS 的大文件。
+- 首次用 `git ls-files` 输出直接交给 PowerShell `Test-Path` 时，中文路径因 Git quotePath 转义产生 `Illegal characters in path`；后续改用 `core.quotepath=false` 和原生目录枚举，不重复该方案。
+- 复核 157 个未跟踪文件，总计约 1.57 MB；`app/` 排除 node_modules/dist 后约 1.22 MB，根 `docs/` 33 个文件约 337 KB。
+- `app.zip` 含一个 `app/.env`，内容仅为 `VITE_USE_MOCK=false` 与 localhost API 地址；压缩包文本凭据扫描为 0 命中。
+- PII 扫描命中均为文档示例、面试链接数字或明确的安全测试 canary，没有发现真实邮箱、手机号、身份证或密钥。
+- 用户已授权全部文档进入版本控制，因此移除根 `.gitignore` 对 `docs/` 的忽略；`docs/CURRENT_STATUS.md` 仍是唯一当前事实源。
+- 首次前端验证在 `tsc` 启动前失败：现有 `app/node_modules` 不完整，缺少可执行的 TypeScript binary。处理方式改为基于 lockfile 执行 `npm ci` 后重跑 build/lint；同批并行的后端输出不作为有效验证证据，将独立重跑。
+- `npm ci` 成功重建 561 个包；npm 报告 20 个已知漏洞（2 low、6 moderate、12 high），本轮不做可能破坏 lockfile 的自动升级。
+- 后端 fresh 验证通过：Python 3.11.9，`205 passed, 3 skipped, 1 warning`，compileall 和 `pip check` 通过。
+- React/Vite 原始资产验证未通过：TypeScript 存在既有服务类型/页面契约漂移，ESLint 为 74 errors、24 warnings；它仍按未集成 mock-first 资产提交，本轮不扩张为前端修复项目。
+- 前端首次暂存后 `git diff --cached --check` 发现若干行尾空格；仅做批量机械去尾空格，不改变业务语义，然后重新检查。
+- P0.5 后端安全基线已提交：`5a5239e fix(safety): harden medical evidence boundaries`。
+- React/Vite mock-first 原始资产已提交：`c1f29bb feat(web): add mock-first dashboard assets`；提交前对 13 个文本文件机械清理行尾空格，cached diff check 通过。
+- `.venv` 仍缺少 `PyJWT`，`import jwt` 失败；干净 Python 3.11 依赖重建继续属于 P6-CORE，不用当前全量测试通过掩盖该限制。
+- 文档首次整体暂存后，cached diff check 发现 15 处历史 Markdown 行尾空格和 2 个 EOF 多空行；统一做机械规范化后重新暂存，不改写事实内容。

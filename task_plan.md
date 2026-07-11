@@ -1,0 +1,116 @@
+# 当前项目与简历复审计划
+
+> 本文件是执行 ledger，不是产品事实源。当前能力、验证结果和唯一工作 ID 以 [`docs/CURRENT_STATUS.md`](docs/CURRENT_STATUS.md) 为准。
+
+## 目标
+
+基于 `docs/` 最新文档和当前代码，重新判断简历主张完成度、项目差异化与面试竞争力；使用 AnySearch 补充 2025-2026 大厂 Agent/RAG 面试题，最后输出按优先级排列的完善计划。
+
+## 阶段
+
+| 阶段 | 状态 | 产出 |
+| --- | --- | --- |
+| 1. 文档与代码现状盘点 | complete | 最新能力、测试、运行状态证据表 |
+| 2. 简历逐条核验 | complete | 可写 / 降级措辞 / 不可写清单 |
+| 3. AnySearch 面试题调研 | complete | 大厂高频问题与来源 |
+| 4. 出彩度与差异化判断 | complete | 优势、同质化风险、面试追问风险 |
+| 5. 完善计划与最终报告 | complete | `docs/resume-interview/09-current-audit-and-improvement-plan.md` |
+| 6. P1 Memory 召回闭环 | complete | 写回守卫、跨会话召回、相似度过滤、日期衰减、+0.10 加权、全量回归 |
+| 7. P2 ReAct 主路径接入 | complete | Feature Flag、统一入口、权限一致、非流式/SSE API 集成测试和回滚路径 |
+| 8. P3 Benchmark MVP | complete | 12 条样例、离线确定性评分、JSON/Markdown fixture 报告，不接真实模型 |
+| 10. P4 Evidence Critic MVP | complete | 规则型 finalize/retrieve_more/safe_fallback 决策与 ReAct trace |
+| 11. P5 Hybrid Retrieval | deferred | 当前 Chroma 无真实索引和 relevance 标签，先退出主线 |
+| 9. 2026-07-11 完成事项归档 | complete | P1/P2 总记录、验证结果、运行状态和残余风险 |
+| 12. P4 独立 Critic Agent 方案 | complete | 双层 Critic 设计、研究依据、输入输出契约和失败策略 |
+| 13. 纯本地 P6-P8 路线 | complete | 去 Milvus、本地运行加固、单链路演示闭环 |
+| 14. 文档一致性复核 | complete | 当前文档索引、历史文档标记、链接和冲突扫描 |
+
+## 判断原则
+
+- 每条简历主张必须至少有代码路径、测试、演示命令、指标表或失败复盘中的一项证据。
+- 网页内容只写入 `findings.md`，不直接作为代码事实。
+- 不把计划中的能力当作已经实现。
+- 优先级按“可运行性 > 可评估性 > 差异化 > 继续堆功能”排序。
+
+## 当前问题
+
+- `docs` 中存在多版路线图，需要区分旧结论和最新实现。
+- 当前 Git 根目录可能在项目上层，不能依赖普通 `git diff` 判断本项目改动。
+- 仓库存在已跟踪的 `简历话术.docx`；本轮事实核验主要读取 Markdown、源码和测试，不改写 DOCX。
+
+## 最终结论
+
+- 项目底层约 7/10，真实简历版本约 7.5/10；完成 Memory、主路径 ReAct 和 Benchmark 后可到 8-8.5/10。
+- 最适合定位 Agent 后端 / AI 应用后端，不应定位完全自主多 Agent 或 AI 全栈。
+- Memory 召回闭环、ReAct 主路径、Benchmark MVP 和规则型 Critic MVP 均已完成。
+- P5 Hybrid Retrieval 延期；当前执行顺序不在本 ledger 复制，统一见 `docs/CURRENT_STATUS.md`。
+- 项目保持纯本地，不建设 GitHub Actions；`app/` 作为已跟踪但未集成、未通过构建的独立资产保留，不纳入 P0.5 或 P6-P8 验收。
+
+## P4 独立 Critic 与 P6-P8 文档任务
+
+| 步骤 | 状态 | 验收 |
+| --- | --- | --- |
+| 1. 本地实现审计 | complete | 确认规则 Critic、LLM hallucination check、force_summary 和证据结构现状 |
+| 2. 外部研究验证 | complete | 官方 Agent 工作流、Critic/self-correction、LLM-as-judge 和医疗评估资料完成交叉验证 |
+| 3. 架构取舍确认 | complete | 用户确认双层方案：离线/shadow 为主，高风险在线拦截 |
+| 4. P4 设计文档 | complete | 独立边界、EvidencePacket、结构化决策、限次循环、校准方案 |
+| 5. P6-P8 路线文档 | complete | 纯本地、Python 3.11、Chroma only、无 Milvus/CI；不集成独立前端资产 |
+| 6. 现有文档同步 | complete | 更新 01-11、实施日志、审计报告、README 和 improve-plan 跟踪文件 |
+| 7. 文档验证 | complete | 当时的链接、代码块、占位词和 diff 检查通过；最新测试结果只维护在 `docs/CURRENT_STATUS.md` |
+
+## P0.5 安全与事实基线阻断（2026-07-11）
+
+本轮不复用历史“阶段”编号，使用唯一工作项 ID；生产代码一律先写失败测试并观察 RED。
+
+| 工作项 | 状态 | 验收 |
+| --- | --- | --- |
+| P05-A 空证据与 max-step | complete | 空库/空命中不计成功证据；处方/Fusion/真实后端失败语义补齐；max-step 固定安全降级 |
+| P05-B Chroma 就绪语义 | complete | Chroma 状态返回 `ready=false`、collection/record 数；只读搜索不创建缺失 collection |
+| P05-C Hallucination/Fusion fail-closed | complete | Judge 字段严格校验；工具全空/全失败和 Fusion 未通过校验均不得输出确定性结论 |
+| P05-D Drug Worker 阻断 | complete | 未接受控 Evidence 路径前，Supervisor 与模块级 Drug/legacy framework Agent 均不得模型裸答 |
+| P05-E 稳定错误协议 | complete | REST、SSE、`/health/deps` 仅暴露稳定 `code/message/trace_id`，异常实例不能注入公开文案 |
+| P05-F Trace/Log 脱敏 | complete | 不持久化 thought、患者原文、完整参数、直接标识；内部名称白名单、旧 replay 与 Uvicorn access log 覆盖 |
+| P05-G 当前事实清单 | complete | 建立唯一 `CURRENT_STATUS`/evidence manifest；删除 GMV 串项目块；新文档不复用工作 ID |
+| P05-H 全量验证与独立复核 | complete | `205 passed, 3 skipped`；compileall、泄漏扫描、diff check、真实 CLI/Uvicorn smoke、最终 review 均通过 |
+
+### 本轮约束
+
+- 保留现有 `README.md`、`app/`、`app.zip` 及根目录规划文件中的用户工作，不做无关改写。
+- P0.5 只引入最小证据语义，不提前实现完整 P4 `EvidencePacket`。
+- 不提交、不推送；除非用户另行明确授权。
+- 医疗输出必须 fail-closed，患者内容、凭据、连接串和本地路径不得进入公开响应或持久化 trace/log。
+
+## 2026-07-11 Git 工作区收敛与 P6-P8 交接
+
+用户已明确授权提交当前全部工作区内容；本节覆盖上方 P0.5 的临时“不提交”约束，但不授权 push。
+
+| 步骤 | 状态 | 验收 |
+| --- | --- | --- |
+| 1. 工作区与大文件审计 | complete | 已核对 tracked/untracked/ignored 文件、历史提交风格及秘密/临时产物风险 |
+| 2. 提交前验证 | complete | 后端全量/compileall/pip check 通过；前端 build/lint 已实跑并如实记录既有失败 |
+| 3. 分组提交 | in_progress | P0.5 后端安全基线和 React/Vite 资产已提交；正在提交文档 ledger |
+| 4. 清洁检查 | pending | `git status --short` 无输出；不 push |
+| 5. P6-P8 goal 交接 | pending | 基于新 HEAD 和干净工作区给出可复制 `/goal` 指令 |
+
+## P1 Memory 执行拆解
+
+| 步骤 | 状态 | 验收 |
+| --- | --- | --- |
+| 1. 基线与计划复核 | complete | `.venv` 下现有 Memory 测试 `2 passed`，确认 Task 3 历史提交不存在 |
+| 2. 写回负向分支测试 | complete | 低置信、强制结束、匿名、Store 异常均有回归测试 |
+| 3. 召回主路径 TDD | complete | 会话 A 写回后，会话 B 在同一原始 user namespace 召回 |
+| 4. 召回质量与降级 | complete | 最低相似度、空查询、跨用户隔离、Store 异常、合并去重 |
+| 5. 日期衰减 | complete | episodic 记忆 180 天指数半衰，semantic 记忆不衰减，取最大有效 bonus |
+| 6. 加权与全量验证 | complete | 新记忆 `0.50 -> 0.60`，180 天 `0.55`，专项 21 项、全量 68 项通过 |
+| 7. 文档同步 | complete | 实现日志、Memory 进度和简历事实状态一致 |
+
+## P2 ReAct 主路径执行拆解
+
+| 步骤 | 状态 | 验收 |
+| --- | --- | --- |
+| 1. 设计与代码路径复核 | complete | 切换点确定为 Supervisor 已注册的 `call_knowledge_agent` |
+| 2. 配置与统一执行入口 | complete | react/framework 可控切换，默认 react |
+| 3. ToolRuntime 上下文接线 | complete | user/session/role 传递且 runtime 不暴露给模型 |
+| 4. 两模式权限一致 | complete | patient 在 framework/react 均看不到 SQL/处方 |
+| 5. API 集成测试 | complete | 非流式 chat 和 SSE 均验证默认 patient context |
+| 6. Trace 与全量回归 | complete | runner_start trace、compileall、80 passed/3 skipped、Uvicorn 烟测 |

@@ -1,0 +1,306 @@
+# 调研发现
+
+> 本文件按执行时间保留调查过程。前半部分的“未完成”结论是 P1/P2 开始前的历史快照；当前事实以文末 `P1 Memory 实施结果` 和 `P2 Knowledge ReAct 主路径实施结果` 为准。
+
+## 可信来源范围
+
+- 本地源码与测试：事实依据。
+- `docs/`：作者主张、计划和历史审计，需要源码复核。
+- AnySearch 网页结果：面试趋势参考，不作为本地实现证据。
+
+## 已知背景
+
+- 项目已从默认 Milvus 切换为 Chroma 本地持久化，Python 基线改为 3.11。
+- 2026-07-10 新增 memory-loop 设计、计划和进度文档，需要核对实现状态。
+
+## 第一批文档发现
+
+- `08-implementation-log.md` 声称 P0-P3 已落地：Tool Registry、JSONL Trace/Replay、自研 Knowledge ReAct Runner，测试为 `47 passed, 3 skipped`。
+- 实施日志还声称 code review 后补了 NL2SQL PII 绕过修复、基于 role 的工具注册过滤、ReAct 顶层异常兜底。
+- `04-risk-map-and-roadmap.md` 仍把 Tool Registry、ReAct、Trace 写成“审核后再写”，已明显过时。
+- `resume-audit-and-plan.md` 是 2026-07-05 的旧基线，其中 P0 硬伤、Milvus 默认后端、长期记忆 TODO 等结论可能已失效，必须逐条复核。
+- 当前最可能形成差异化的不是医疗场景本身，而是“确定性 StateGraph + 受控 ReAct + Tool Registry + trace/replay + 安全治理”的混合架构。
+- 当前最大简历短板仍可能是没有 golden dataset、没有评估指标、没有混合检索实验；这些不能被 P1-P3 的代码量掩盖。
+
+## 源码与测试核验
+
+- 全量测试实跑：`49 passed, 3 skipped, 1 warning`，高于实施日志记录的 47 个通过项；warning 是 `langchain-community` 逐步停止维护。
+- P1 Tool Registry 真实存在，包含 schema、permission、timeout、retry、fallback、结构化错误；角色过滤也有测试。
+- P2 Trace/Replay 真实存在，使用 JSONL 本地落盘，可记录工具、参数、耗时、错误、重试和 fallback。
+- P3 自研 ReAct Runner 真实存在，具备 max_steps、重复调用检测、未知工具拒绝、失败 observation 回填和顶层异常兜底。
+- 但 `/api/v1/chat` 仍走 Supervisor `create_agent` 路径；`run_knowledge_react()` 只是可切换旁路入口，当前生产路由没有接入。简历应写“实现并提供可切换路径”，不能写“主链路全面采用自研 Runner”。
+- memory-loop 当前完成：InquiryDeps 注入 store、高置信且非 force-conclude 的结论写回 Chroma、低置信/强制结束跳过。
+- 审计当时 memory-loop 未完成：`node_load_context` 仍保留 `TODO 从Milvus加载长期记忆`；该问题已在 P1 修复。
+- `test/test_memory_loop.py` 当前只有 2 个测试：依赖容器持有 Store、高置信结论写回；没有召回、召回后加权、低置信跳过、强制结束跳过测试。代码虽然有跳过分支，仍缺回归保护。
+- 当前分支为 `feat/memory-loop`；已有提交 `92ac659`（P0-P3）、`6c413e0`（store 注入）、`09386cb`（高置信写回）。
+- 代码中没有 Evidence Critic、golden dataset/RAGAS 脚本、BM25/RRF 混合检索实现。
+- 简历版本仍写 `Milvus` / `MilvusStore` / `RAGAS`，与当前默认 Chroma 和未实现评估不一致，需要立即改。
+- 当前没有 `package.json`、前端框架配置或页面源码，项目是后端 API，不应直接定位成“AI 全栈项目”。
+- `report_agent.py`、`drug_agent.py`、`operation_agent.py` 都以 `tools = []` 创建 Agent，仍是提示词空壳；“不同 Worker 已复用统一工具层”需要降级。
+- `README.md` 仍保留大量 Milvus 旧描述，架构、启动依赖、接口路径、测试命令和当前 Chroma 默认后端都没有讲清楚。
+- `requirements.txt` 默认路径虽然已经使用 Chroma，但仍保留 `pymilvus`，而且是完整环境冻结清单；后续应拆核心依赖与可选 Milvus 依赖。
+- `docs/resume-interview/01/03/05/06/07` 仍混有 Milvus、完整 Memory 闭环、Evidence Critic 或 RAGAS 的未实现话术；`08-implementation-log.md` 的测试数仍是 `47 passed`。当前文档不能直接当简历答案背诵。
+- `.gitignore:74` 以 `docs` 忽略整个文档目录；本轮文档存在于磁盘但默认不进入 Git。该规则来自既有配置，本轮未擅自放开全部历史文档。
+
+## AnySearch 第一批面试调研
+
+外部搜索结果只作为趋势参考，可靠性排序为：真实面经页面 > 多来源汇总 > 培训/营销文章。
+
+### 高频问题
+
+- 字节方向：手写 ReAct 消息流；tool observation 应放什么角色；如何做 max iteration、重复 tool call 检测、失败换路；多路检索是否有权重和评估；Recall@K 的测法、数据集更新与防过拟合。
+- 腾讯方向：Workflow / Agent / Tool 边界；MCP / A2A / Skills / Function Calling 区别；模型输出失败分类与工业兜底；RAG 分块、索引、召回率；可插拔工具架构；Memory 与上下文压缩。
+- 阿里方向：异构文档解析和信息损失；如何判断回答错误；LLM-as-judge 的正确率与自一致性；检索召回率和忠实度的分子分母；Agent 架构分层与落地瓶颈；LoRA 是否真实落地。
+- 通用后端追问：Redis 数据结构、协程/线程、HTTP/RPC、数据库安全、超时重试、可观测性、成本和延迟预算。
+
+### 与当前项目的直接映射
+
+- 已有强匹配：ReAct loop 控制、Tool Registry、角色权限、SQL PII 拦截、trace/replay、Workflow vs Agent、双层 Memory 设计。
+- 审计当时部分匹配：长期记忆只完成写回；该问题已在 P1 修复。上下文摘要和 RAG 多路融合仍缺定量实验。
+- 明显空缺：Recall@K、Context Recall/Precision、Faithfulness、Answer Relevancy、评测集更新机制、LLM-as-judge 偏差控制、BM25/RRF、成本与延迟统计。
+
+### 已确认来源
+
+- 发现AI三厂横评：https://www.faxai.cn/archives/6508 （二手汇总，适合看厂别差异，不适合当唯一证据）
+- 2026 大厂题目汇总：https://gitcode.csdn.net/6a236d7b662f9a54cb7a2bf1.html （多渠道汇总，包含牛客转述）
+- 腾讯 Agent 开发一面：https://www.nowcoder.com/feed/main/detail/352203a181fc48d5ab172b6badd8148e （真实面经，问题集中在失败兜底、RAG 指标、MCP/Skills）
+- 腾讯云 AI 应用二面：https://www.nowcoder.com/discuss/866416584925929472 （真实面经，显示 AI 岗仍会深挖后端基础）
+
+### 2026-07-10 AnySearch 定向复核
+
+本轮使用 AnySearch `batch_search` 对牛客原始页面做定向检索。页面属于候选人自述，不代表公司官方题库，但比培训机构汇总更适合判断近期追问方向。
+
+- 字节 Agent 后端二面：https://www.nowcoder.com/feed/main/detail/d9c10e9ec1294800990b6388a8bb9229
+  - ReAct 与 Plan-and-Execute 的取舍。
+  - 从切块到生成的完整 RAG 流程。
+  - 向量/关键词多路检索、rerank、多跳 RAG。
+  - 知识权限隔离、时效性、RAG 与微调边界。
+- 字节 Agent 后端一面：https://www.nowcoder.com/feed/main/detail/3103c23ef1b4419e89e4b16f1867be47
+  - 幻觉与生成质量、rerank、多 Agent 上下文隔离。
+  - PostgreSQL/MySQL、Redis 锁、缓存一致性、击穿/穿透/雪崩。
+- 字节 Agent 开发一面：https://www.nowcoder.com/feed/main/detail/9552c75f6cf044a4992fef897c6c7d4c
+  - 多维查询改写、召回流程、上下文工程、Skills 原理。
+  - Python GIL、线程锁、Self-Attention 等基础原理。
+- 阿里淘天 AI Agent 二面：https://www.nowcoder.com/feed/main/detail/a8cce58f881d4304b2b994b704069724
+  - RAG 错召与漏召如何优化、如何评估 RAG、LoRA 低秩原理、DPO 输出变长、SFT 灾难性遗忘。
+- 腾讯 Agent 开发一面：https://www.nowcoder.com/feed/main/detail/352203a181fc48d5ab172b6badd8148e
+  - 模型失败兜底、RAG 指标、工具架构、MCP/Skills 等 Agent 工程问题。
+- 腾讯云 AI 应用二面：https://www.nowcoder.com/discuss/866416584925929472
+  - RAG 检索、向量库、中间件、MCP 与 Skills。
+  - 线程/协程、HTTP/RPC、Redis、Linux I/O、KV Cache 等基础能力。
+- 字节 Agent 后端一面：https://www.nowcoder.com/feed/main/detail/d73020680b3b42c3ac579e2f25721d90
+  - 项目与传统 RAG 的差异、效果评估与失败归因、Embedding 策略。
+  - Context Engineering 与 Prompt Engineering、Skill 与 Tool/Function Call 的边界。
+- 字节 AI Agent 二面：https://www.nowcoder.com/feed/main/detail/d31969d954a94f1cb1bb06abc3196fe9
+  - Memory、多 Agent 策略切换、SSE 局限、RAG 动态更新、复杂任务准确率评估。
+- 阿里 Agent 研发一面：https://www.nowcoder.com/feed/main/detail/9982e3162a5e4c49b3f13bda8a53533b
+  - HyDE 质量衡量、LoRA 参数、Token 吞吐量、向量库选型。
+- 阿里国际 Agent 面经：https://www.nowcoder.com/feed/main/detail/a1e6f0141e284dba99889d26342b33ef
+  - BM25 数学原理、LangGraph Memory、长上下文遗忘、MinerU、RAGAS 指标计算。
+
+### P1/P2 执行前能力矩阵（历史快照）
+
+| 能力 | 状态 | 直接证据 | 简历处理 |
+| --- | --- | --- | --- |
+| Redis 活跃问诊路由 | 已实现 | `src/api/routers/chat.py` | 可写 |
+| StateGraph 问诊流 | 已实现，10 个注册节点 | `src/agents/inquiry/graph.py` | 写清“9 个业务节点 + 1 个 dispatcher” |
+| MCP-style Tool Registry | 已实现于 Knowledge 路径 | `tool_registry*.py`、`test_tool_registry.py` | 可写，但不能说 MCP Server |
+| 自研 ReAct Runner | 已实现旁路，未接聊天主链路 | `react_runner.py`、`knowledge_agent.py` | 降级为“提供可切换执行路径” |
+| trace/replay | 已实现 JSONL 追踪 | `agent_trace.py`、`test_agent_trace.py` | 可写 |
+| SQL 安全网关 | 已实现核心拦截 | `nl2sql.py`、`test_nl2sql_security.py` | 可写 |
+| 双层长期记忆闭环 | 只完成高置信写回 | `node_save_record` 已写，`node_load_context` 仍 TODO | 不能写完整闭环 |
+| RAGAS/golden dataset | 未实现 | 源码、测试、脚本均无实现 | 删除 |
+| BM25/RRF/Evidence Critic | 未实现 | 源码、测试、脚本均无实现 | 只能列计划 |
+| 多 Worker 工具复用 | 只在 Knowledge 路径较完整 | report/drug/operation 的 `tools=[]` | 降级 |
+| 前端 | 不存在 | 无前端工程文件 | 不投“AI 全栈”叙事 |
+
+### 官方岗位要求交叉验证
+
+- 字节官方 AI Agent 后端岗位：https://jobs.bytedance.com/experienced/position/7636694952900004101/detail
+- 字节官方 AI 应用前端岗位：https://jobs.bytedance.com/experienced/position/7303931697568860453/detail
+  - 官方页面明确要求 React/Vue/Angular、JavaScript/TypeScript、前端工程化、API 对接、自动化测试和 AI Agent 交互集成。
+  - 当前仓库没有对应代码，因此“AI 全栈”不能靠 FastAPI + Agent 后端替代。
+- 腾讯官方 AI 工具岗位：https://careers.tencent.com/jobdesc.html?postId=2053645695394689024
+- LangGraph 官方 Persistence：https://docs.langchain.com/oss/python/langgraph/persistence
+  - 官方定义与本项目目标一致：Checkpointer 负责 thread-scoped 短期状态，Store 负责 cross-thread 长期记忆。
+  - 本项目已经有两类存储基础，但 Store 的读取未接入问诊节点，所以仍不能称为闭环。
+
+## 最终决策
+
+- 当前真实简历五条已写入 `docs/resume-interview/01-resume-versions.md` 和最终审计报告。
+- 项目底层约 7/10，修改事实错误后的项目描述约 7.5/10。
+- 核心亮点：确定性 StateGraph + 受控 ReAct + Tool Registry + trace/replay + SQL/角色安全。
+- 审计时核心穿帮点：旁路 ReAct、只写不读的 Memory、没有 Benchmark、空壳 Worker、没有前端；其中前两项已在 P1/P2 修复。
+- 当前执行顺序：P1 Memory（完成）-> P2 ReAct 主路径（完成）-> P3 Benchmark -> P4 Critic -> P5 Hybrid Retrieval -> P6 工程化 -> 可选前端。
+
+## P1 Memory 实施结果
+
+- commit：`8ece187 feat(memory): complete recall loop with temporal decay`。
+- 高置信且非强制结束的问诊结论写入 Chroma；低置信、强制结束、匿名和 Store 异常都有测试。
+- 下一会话按原始字符串 user namespace 召回，最低 cosine score 默认 `0.60`，结果与已有记忆去重合并。
+- `episodic` 问诊记忆按 180 天指数半衰；`semantic` 过敏史/长期事实不衰减。
+- 同疾病多条记忆只取最大有效 bonus；新记忆 `0.50 -> 0.60`，180 天记忆 `0.50 -> 0.55`。
+- 旧 Redis 数字 patient_id 和旧字符串记忆可反序列化。
+- 验证：Memory `21 passed`；全量 `68 passed, 3 skipped, 1 warning`。
+
+## P2 Knowledge ReAct 主路径实施结果
+
+- 旧结论“ReAct 只是旁路”已经失效。Supervisor 仍负责意图路由，但其实际 `call_knowledge_agent` Worker 现在默认调用自研 ReAct Runner。
+- `KNOWLEDGE_AGENT_MODE=react|framework` 提供显式切换；默认 react，不做同请求自动双执行 fallback。
+- `ToolRuntime[UserContext]` 传递 user/session/role，模型可见参数仍只有 message。
+- public chat 固定默认 patient；framework 和 Registry 共用 SQL/处方角色策略，避免回滚后越权。
+- 非流式 chat 与 SSE 均向 Supervisor 传入 patient context。SSE 漏传问题由失败测试复现后修复。
+- ReAct trace 首事件记录 `runner_start / mode=react`。
+- 根路径 `/` 已增加服务发现 JSON；无前端这一事实不变。
+- 验证：P2 专项 `17 passed`；Memory `21 passed`；全量 `80 passed, 3 skipped, 1 warning`；Python 3.11.9 Uvicorn 烟测通过。
+- Docker Desktop 未启动，因此本轮只证明 API 进程、路由和离线契约可用，不能声称真实 Redis/Neo4j/LLM 集成已验证。
+- 下一优先级改为 P3 Benchmark。没有 golden dataset 前，Memory 的 180 天半衰和 `0.60` 召回阈值都只能叫工程默认值。
+
+## 2026-07-11 文档复核
+
+- 最新全量复跑：`80 passed, 3 skipped, 1 warning in 10.27s`；`compileall` 和 `git diff --check` 通过。
+- 当前 `8080` 未监听，不能继续写“服务正在运行”；历史烟测 200 结果仍有效，但需要重新启动才能访问。
+- 独立 reviewer 因外部模型连接断开失败，没有形成可引用的审查结论。
+- 新增 `docs/resume-interview/10-completed-work-record-2026-07-11.md`，作为当前完成事项入口。
+
+## P3 Benchmark 设计发现
+
+- 当前仓库没有 eval/benchmark/golden/RAGAS 实现，只有 `src/agents/knowledge/trace_types.py` 等运行轨迹结构。
+- 现有 `ReActResult` 已提供 answer、steps、stop_reason、trace_id、tool_calls，可直接支持 Agent 层基础指标。
+- `ToolResult` 已提供 ok、latency_ms、retry_count、fallback_from 和错误类型，可支持成功率、超时率、fallback 率与延迟统计。
+- `data/raw/medical.json` 约 47 MB，是原始知识数据，不是人工标注评测集；PowerShell 全量 `ConvertFrom-Json` 在 30 秒内超时。
+- 当前依赖已有 numpy/pandas，但没有 RAGAS/evaluate/datasets。第一版应优先用 Python 标准库实现确定性指标，避免先引入重依赖和模型 judge。
+- P3 需要先明确运行边界：纯离线结果评分、真实检索评测，或真实 LLM 端到端评测。三者的复现性、基础设施要求和成本不同。
+- `medical.json` 不是单个 JSON 数组，而是 JSONL；直接 `json.loads()` 会报 `Extra data: line 2`。
+- 本机 `data/chroma` 当前 collection 列表为空，现阶段直接跑真实文档 Recall@K 只能得到空库结果。
+- `AgentTraceEvent` 已记录 tool_name、status、latency_ms、retry_count、fallback_from，足以先做工具选择、成功率、超时、fallback 与延迟指标。
+- `search_docs_raw()` 的 hit 包含 `id` 和 score，未来检索评测可以按 relevant_doc_ids 计算 Recall@K/MRR；但当前缺知识文档索引和标注 ID。
+
+## P3 Benchmark MVP 实施结果
+
+- 已实现 Pydantic 契约、确定性指标、JSONL runner、JSON/Markdown 报告和 CLI。
+- 12 条 fixture 覆盖 doc/graph/multi/SQL/处方/fallback；刻意保留 mismatch、越权、timeout 和 fallback。
+- fixture 报告明确标记 `FIXTURE ONLY - NOT A SYSTEM BASELINE`。
+- 当前无 relevant_doc_ids，因此 retrieval 状态为 `not_evaluated`，没有伪造 Recall 分数。
+- Benchmark 专项 `40 passed`；全量 `120 passed, 3 skipped, 1 warning`。
+- commits：`dcfe330`、`ad53e7e`、`baac7e4`、`515a63d`。
+- 下一步直接做最小规则型 Evidence Critic；真实模型 baseline 后续再补。
+
+## P4 Evidence Critic MVP 实施结果
+
+- 新增纯规则 `review_evidence()`，动作固定为 finalize/retrieve_more/safe_fallback。
+- ReAct 已有成功且非空工具证据时允许 final_answer。
+- 已调用工具但没有证据、仍有未尝试工具且有剩余步数时继续检索。
+- 所有已尝试工具失败且无替代工具时返回 `insufficient_evidence` 安全回答。
+- 每次决策写入 `evidence_critic` trace，不增加第二次 LLM 调用。
+- 为兼容现有框架，未调用任何工具的直接 final_answer 暂时放行；max_steps force_summary 也尚未经过 Critic。
+- P4 相关 `14 passed`；全量 `125 passed, 3 skipped, 1 warning`。
+- commit：`cc47f54 feat(knowledge): add rule-based evidence critic`。
+- P5 不能直接开做真实对照：当前 Chroma 没有 collection，需要先准备可追溯索引语料。
+
+## 2026-07-11 P4 独立 Critic Agent 调研
+
+### 本地源码事实
+
+- `src/agents/knowledge/evidence_critic.py` 当前只接收工具调用数、成功证据数、失败工具数、替代工具和剩余步数。
+- 规则 Critic 只要看到一条成功且非空的工具结果就 `finalize`，不读取最终回答，也不做 claim-to-source 核验。
+- `tool_call_count == 0` 时直接放行，因此未检索的直接回答不受证据约束。
+- `react_runner._force_summary()` 在 max steps 后直接让生成模型总结，没有经过 Critic。
+- 项目另有 `hallucination_check.py`：它使用 LLM 判断 groundedness，只在 `multi_channel_search()` 内调用，没有测试，复用同一个生成模型。
+- `hallucination_check.py` 解析或模型调用异常时返回 `is_grounded=True, confidence=1.0`，属于 fail-open，不能作为高风险医疗门禁。
+- 当前 Tool Registry 的多数 handler 返回自由文本答案；`ToolResult.content` 没有统一的 `source_id/text/score/metadata` 证据契约。
+- Trace 只保存最多 200 字的 observation summary，适合排障，不足以作为离线 claim-level 事实核验的完整证据输入。
+- P3 Benchmark MVP 已有确定性工具、检索、规则和 Agent 指标，但 fixture 不是系统质量 baseline，也没有人工标注的 Critic 决策标签。
+
+### 外部研究结论
+
+- Anthropic《Building effective agents》：先用最简单、可组合的模式；Evaluator-Optimizer 只适合标准清楚且迭代能产生可测收益的任务；Agent 循环必须有停止条件。
+  - https://www.anthropic.com/engineering/building-effective-agents
+- Anthropic《Demystifying evals for AI agents》：Agent 评估应组合 code-based、model-based 和 human graders；优先使用确定性 grader，LLM grader 必须用人工专家校准。
+  - https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+- LangGraph 官方文档：Evaluator-Optimizer 可用独立 evaluator 节点、结构化输出和 conditional edges；`RemainingSteps`/recursion limit 可实现有界循环；subgraph 可使用独立状态 schema。
+  - https://docs.langchain.com/oss/python/langgraph/workflows-agents
+  - https://docs.langchain.com/oss/python/langgraph/use-subgraphs
+- CRITIC（ICLR 2024）：有效自我修正依赖搜索、解释器等外部反馈；关键不是再问模型“你是否正确”，而是让 Critic 接触可核验环境证据。
+  - https://arxiv.org/abs/2305.11738
+- 《Large Language Models Cannot Self-Correct Reasoning Yet》：没有外部反馈的 intrinsic self-correction 可能无法改善，甚至降低推理表现。
+  - https://arxiv.org/abs/2310.01798
+- MT-Bench LLM-as-a-Judge：强模型 Judge 可扩展，但存在 position、verbosity、self-enhancement 和有限推理能力等偏差。
+  - https://arxiv.org/abs/2306.05685
+- 医疗场景研究结论并不统一：部分专门任务可获得较高人机一致性，另一些患者问答安全评估中 AI Judge 与专家一致性较低；高风险医疗结论仍需要专家标注校准，不能把单一 Judge 当最终真值。
+  - https://www.nature.com/articles/s41746-025-02005-2
+  - https://aclanthology.org/2025.bionlp-1.19/
+
+### 架构决策
+
+- 不采用“每条回答都由第二个 LLM 无限反思”的重型方案。
+- 保留确定性 Evidence/Safety Gate，负责权限、空证据、工具失败、引用格式、来源 ID 和高风险硬规则。
+- 新建独立 Critic Agent/子图，先用于离线 Benchmark 和 shadow 记录；仅对用药、急症、诊断倾向等高风险回答在线触发。
+- Critic 必须读取结构化 EvidencePacket，而不是只读取生成模型的自由文本 observation。
+- Critic 每次最多一次评价、最多触发一次补检索，随后必须结束；最终动作扩展为 `finalize/retrieve_more/safe_fallback/human_review`。
+- 第一阶段不允许 Critic 自行修改最终答案；它只给结构化判定和补检索建议，由 Runner 执行确定性路由。
+- 在具备人工标注集和混淆矩阵前，shadow 分数不能直接作为所有在线回答的硬拦截依据。
+
+## 2026-07-11 纯本地 P6-P8 决策
+
+- P5 Hybrid Retrieval 明确延期：Chroma 当前无真实 collection 和 relevance 标签，无法做可信 BM25/Dense/RRF 对照。
+- P6 改为本地依赖收敛：彻底删除 `pymilvus`、Milvus 配置、Milvus client/store、etcd、Attu 和 compose 服务；Chroma 成为唯一向量后端。
+- 历史数据库字段 `milvus_doc_id` 不能静默保留为当前事实；实施时应通过迁移改成后端中性的 `vector_doc_id`，或明确废弃并验证无调用方。
+- MinIO 不是 Chroma 依赖；它是否保留只取决于文件上传功能，应改为可选 profile，不能随 Milvus 一起误删。
+- Neo4j 同样改为可选增强能力；最小 API 启动和文档/记忆的 Chroma 路径不应强制等待它。
+- 不建设 GitHub Actions 或远程 CI；使用本地 PowerShell 脚本完成安装、单测、compileall、smoke 和停止服务。
+- P7 聚焦本地运行加固：依赖检查有界超时、API 不返回完整 traceback、最小/标准运行模式、成功/失败/证据不足 trace。
+- P8 不补前端，也不铺多个空壳 Worker；完成一条药物安全端到端演示，将检索、Critic、trace 和 Benchmark 串成可复现闭环。
+
+## 2026-07-11 P0.5 根因与实施边界
+
+- `doc_rag.py` 的无命中路径返回非空提示文本，而 `react_runner.py` 使用字符串 truthiness 判断证据，导致“未找到”也可能被计为成功证据。
+- Chroma 健康检查当前只验证 heartbeat；本地只读检查为 0 collection / 0 segment / 0 embedding，不能标记 evidence-ready。
+- `hallucination_check.py` 异常时返回 grounded=true，属于 fail-open；`force_summary` 也绕过 Evidence Critic 直接给用户。
+- `call_drug_agent` 调用的 Drug Agent 为 `tools=[]` 模型裸答，高风险用药问题在受控 evidence 路径接通前必须禁用。
+- REST/SSE 返回 traceback，`/health/deps` 返回原始异常字符串；会泄漏本地路径、连接信息和内部实现。
+- trace 当前保存直接 user/session 标识、thought、arguments、observation；若干 audit/store/worker 日志还会输出患者内容。
+- 文档存在 GMV/订单/AOV 等串项目块；需要单一 CURRENT_STATUS/evidence manifest 作为当前事实源。
+- 实施边界：本轮只补最小 `has_evidence`/`evidence_count` 语义与确定性门禁，不提前实现完整独立 Critic Agent。
+
+## 2026-07-11 P0.5 独立复核新增发现
+
+- Evidence reviewer 确认 `hallucination_check.py` 对 Judge 字段做宽松强转：字符串 `"false"` 与非有限 confidence 可绕过 fail-closed，属于必须修复的放行漏洞。
+- 处方检查当前把“检查正常执行”误当作外部证据；剂量/配伍/过敏/重复均零命中时仍可能得到正 `evidence_count`。
+- Fusion 的可选 NL2SQL 仍消费字符串兼容接口，失败/无数据提示可能被计入来源；应只消费显式 `evidence_count`。
+- Doc/Graph raw 路径吞掉真实后端异常并返回空列表，导致 failed 被记为 empty、Registry fallback 不触发；最终回答虽已安全降级，但 trace/降级语义不正确。
+- Drug 安全阻断目前只覆盖 Supervisor 包装层；模块级 `create/get_drug_agent` 仍可构造无工具模型 Agent。P0.5 要求应覆盖模块级入口。
+- `KNOWLEDGE_AGENT_MODE=framework` 是受支持的旁路，会跳过本轮 ToolResult/Evidence Critic/max-step 门禁；若继续保留，不能声称整个 Knowledge 路径具备 P0.5 保证。当前倾向在本基线下 fail-closed。
+- REST/SSE/health 当前主调用点没有直接 traceback 泄漏，但 `ApiError`/`BizException` 可携带任意公开 message，错误层缺少 code 到稳定公开文案的中心映射。
+- Trace v2 已丢弃 thought/arguments/observation/raw IDs，但 node/tool/event 等保留字段只有字符正则；应区分随机 trace ID 与低基数内部名称，对内部名称做枚举/已注册值净化。
+- `replay_trace.py` 会原样格式化旧 v1 trace 的保留字段，可能重新输出历史敏感字符串；需在读取或格式化边界净化，不能改写历史文件。
+- `docs/CURRENT_STATUS.md` 尚未记录最终 fresh 验证，存在无效测试引用和工作 ID 冲突；根 README 仍应只指向唯一事实源。
+- `src/core/error_response.py`、`src/agents/knowledge/safety.py` 目前为 untracked 且已被 tracked 源码导入；这是未来形成补丁/提交时的可交付阻断。`docs/` 被既有 `.gitignore` 忽略则是文档版本化限制，不等同于当前本地运行失败。
+- 生产代码仅在 Knowledge Worker 内部无参构造 `AgentTracer()`，没有把用户输入作为 trace_id 传入；因此 trace_id 应保留随机关联能力，重点收紧 node/tool/fallback/event 等会接触模型工具名的低基数字段。
+- 当前生产 trace 节点集合可收敛为 `runner_start/run/decide/evidence_critic/final_answer/tool_call/max_steps`，工具集合为 Registry 的 5 个已知工具，event code 也来自 Runner 固定常量；未知值可安全降为 `unknown`/`None`。
+- `CURRENT_STATUS.md` 引用的 `test/test_inquiry_graph.py` 不存在；当前只有 `test/test_memory_loop.py` 覆盖部分 Inquiry 节点行为，没有独立拓扑测试，manifest 必须如实降级。
+- 根计划与详细计划的 P05 ID 映射不一致：详细计划使用 A-H（F=trace、G=manifest、H=验证），根 `task_plan.md` 目前压缩为 A-G。收尾时应统一为详细计划的 A-H。
+- `11-local-p6-p8-roadmap.md` 虽声明不维护当前状态，仍保留 `125 passed` 与“当前下一步”标题；应删除易过期数字并改为历史路线说明，只引用 `CURRENT_STATUS.md`。
+
+## 2026-07-11 P0.5 最终验收结论
+
+- `ToolResult.has_evidence` 不再对 `evidence_count=None` 做字符串 truthiness 兼容；未知证据统一 fail-closed。生产 5 个 Registry handler 均显式返回 `ToolPayload`。
+- `review_prescription_with_evidence` 在证据计数为 0 时于报告模型调用前直接返回固定安全文案；legacy wrapper 和直达 payload 均不能取到零证据模型报告。
+- Knowledge legacy framework 的 mode/create/get 三个入口与 Drug create/get/Supervisor 入口均被阻断。
+- Judge 必须提供严格 bool、有限 0..1 confidence、`list[str]` unsupported_claims，且非空 unsupported claims 强制 grounded=false。
+- Replay CLI 对 direct script、missing/malformed/permission 错误、legacy v1、文件列表和 trace ID 均采用稳定净化；任意 UUID 不再作为 trace ID 保留。
+- REST/SSE/health、Loguru、feedback audit、trace JSONL、legacy replay 和 Uvicorn 默认 access logger 均有 canary 门禁；真实 Uvicorn smoke 未泄漏 path/query。
+- 最终 fresh 全量为 `205 passed, 3 skipped, 1 warning`；compileall、源码/文档扫描、manifest 校验、Chroma readiness 和 diff check 通过。
+- 最终独立 reviewer 对当前 working tree 给出 `READY`，Critical 0、Important 代码问题 0。
+- 当前不是提交完成态：关键新增模块、测试和 `docs/CURRENT_STATUS.md` 仍 untracked。未来获授权提交时必须显式选择相关路径，不能使用只包含 tracked 文件的 `git commit -a`。
+
+## 2026-07-11 Git 收敛审计发现
+
+- 当前工作区是一组连贯交付：P0.5 安全基线、唯一状态文档/执行 ledger，以及用户提供的 React/Vite mock-first 资产；用户已明确允许全部提交。
+- `app/` 自带 `.gitignore`，`node_modules`、构建缓存与输出不会进入提交；源码和 lockfile 体量正常。
+- `app.zip` 约 321 KB，可由普通 Git 跟踪；它与 `app/` 内容重复，但用户要求“都可以提交”，本轮保留两者并在提交信息中明确资产性质。
+- 提交前仍需完成秘密/路径哨兵扫描、后端全量验证和前端 build，不能仅依据此前 P0.5 的测试记录提交。
+- `app.zip` 内的 `.env` 只包含 mock 开关和 localhost API base，未发现凭据；压缩包内没有 node_modules/dist，普通 Git 跟踪风险可接受。
+- 根 `docs/` 体量约 337 KB，且包含后续 P6-P8 的权威计划输入。既然用户授权全部提交，继续忽略这些文件会降低新窗口与未来 checkout 的可恢复性，因此改为整体跟踪 docs。
+- 后端安全基线已经形成独立提交 `5a5239e`；前端原始资产形成独立提交 `c1f29bb`，两者边界清晰。
+- React/Vite 资产当前不是可构建交付物：TypeScript 类型/API 契约漂移导致 build 失败，ESLint 为 74 errors/24 warnings，npm 依赖审计报告 20 个漏洞。P6-P8 goal 必须继续排除前端集成，避免范围膨胀。

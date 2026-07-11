@@ -70,8 +70,7 @@ instance/
 # Scrapy stuff:
 .scrapy
 
-# Sphinx documentation
-docs
+# 项目文档纳入版本控制；当前事实仍以 docs/CURRENT_STATUS.md 为准。
 
 # PyBuilder
 .pybuilder/

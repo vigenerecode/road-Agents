@@ -1,15 +1,17 @@
-# chenguang-agent-
+# tiangong-agent
+
+> **唯一当前事实源：** [`docs/CURRENT_STATUS.md`](docs/CURRENT_STATUS.md)。当前后端基线是 Python 3.11 FastAPI 与本地 Chroma，P0.5 安全改动已提交并完成验收。仓库同时跟踪一套尚未接入后端、且当前未通过 TypeScript build/lint 的 React/Vite `app/` mock-first 资产，不能据此声称已完成 AI 全栈集成。
 
 #### 介绍
-《天宫医疗-智能体》集中于解决医疗领域的 Agent 业务构建。包括：
-1. 智慧问诊 Agent
-2. 报告解读 Agent
-3. 药物 Agent
-4. 知识文档 Agent
-5. 运营数据 Agent
+《天宫医疗-智能体》集中于医疗领域的 Agent 工作流与受控知识检索。目前可验证的主能力是智慧问诊和 Knowledge ReAct；报告解读与运营数据 Worker 仍是原型，model-only 药物 Worker 在接入受控 Evidence 路径前保持禁用。Knowledge Registry 内的 NL2SQL 仅对 `operator/admin/doctor` 角色可见。
 
 #### 软件架构
-软件架构说明
+
+- FastAPI 提供 REST、SSE 与健康接口。
+- StateGraph 承载确定性多轮问诊流程。
+- Knowledge Worker 默认使用受 Tool Registry 约束的自研 ReAct Runner。
+- Chroma 承担本地向量检索与长期记忆；PostgreSQL、Redis、Neo4j、MinIO 按具体能力提供依赖。
+- 当前安全边界、验证结果和未完成项以 `docs/CURRENT_STATUS.md` 为准。
 
 
 #### 安装教程
@@ -27,35 +29,14 @@ pip install -r requirements.txt
 
 ## 指定端口启动
 ```
-uvicorn src.main:app --port 8080 --reload
+uvicorn src.main:app --port 8080 --reload --no-access-log
 ```
 
 ## env配置
 把 .env.example 复制一份 叫 .env ，修改为自己的信息即可
+## 能力边界
 
-
-
-之前导入的样例数据：
-1. QA数据集： 药物（名字、作用、副作用、使用方法、注意事项、疾病）
-2.  一个数据集喂三处：（以下三个是没聊天之前就建设好的）
-3.    Neo4j/GraphDB/postgresql/AWS（图谱）： 医药三元组：药物、关系、疾病
-4.    postgresql/MySQL（所有产品标配）：持久化存储详细信息  药物（名字、作用、副作用、使用方法、注意事项、疾病）
-5.    Milvus/Elasticsearch/VectorDB/Chroma（搜索）：相似度搜索；    药物作用  
-Agent = 模型 + 记忆 + 工具 + ReAct
-这个是聊天的时候产生；【治理Agent的业务】长期记忆、短期记忆： 用于存储对话的历史信息。
-
-所有中间件，啥时候需要用看业务。
-智慧问诊，挂号（产生会诊记录以后）对接HIS系统：必须存。
-药物Agent：查药物之间的关系。
-CRUD是跟业务走的。
-
-
-
-
-
-neo4j：图谱；多跳推理。       复杂关联关系搜索
-postgresql：关系数据；（传统数据）： 精确搜索
-Milvus：相似度搜索；         语义相似度（语料库的建设是必不可少的）
-
-
-
+- 当前工作区的 Drug Worker 只返回固定安全说明，不执行药名、剂量或相互作用结论；最终验收状态见 manifest。
+- 处方审核工具只对 `doctor/pharmacist/admin` 角色可见，并仍属于决策支持。
+- `app/` 是独立跟踪的 mock-first 前端资产，尚未证明与 FastAPI 主链路集成，当前也不是可构建的生产前端。
+- 私有或受限医疗数据不得进入日志、trace、fixture 或版本控制。
