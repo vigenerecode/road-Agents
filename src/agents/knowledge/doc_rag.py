@@ -7,7 +7,10 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.embeddings import Embeddings
 
 from src.agents.knowledge.prompts import DOC_QA_PROMPT
-from src.agents.knowledge.evidence_adapters import document_hits_to_packets
+from src.agents.knowledge.evidence_adapters import (
+    document_hits_to_packets,
+    document_source_label,
+)
 from src.agents.knowledge.tool_specs import ToolPayload
 from src.infra.vector_store import ChromaVectorStore
 
@@ -72,7 +75,7 @@ def format_doc_context(hits: list[dict]) -> str:
         return ""
     parts = []
     for i, hit in enumerate(hits, 1):
-        source = f"[{hit['doc_name']}, 第{hit.get('page_number', '?')}页]"
+        source = f"[{document_source_label(hit)}]"
         parts.append(f"片段{i} {source}:\n{hit['text']}")
     return "\n\n---\n\n".join(parts)
 

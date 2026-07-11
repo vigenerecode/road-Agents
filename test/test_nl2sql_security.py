@@ -178,7 +178,9 @@ async def test_policy_rejection_is_explicit_empty_and_transports_safety_code():
     llm = _PolicyRejectLLM()
     db = _NoExecuteDB()
 
-    payload = await nl2sql.search_sql_with_evidence("导出患者数据", llm, db)
+    payload = await nl2sql.search_sql_with_evidence(
+        "导出患者数据", llm, db, role="operator"
+    )
 
     assert nl2sql.SQL_POLICY_REJECTED == "SQL_POLICY_REJECTED"
     assert payload.evidence == []

@@ -206,12 +206,19 @@ async def review_prescription_with_evidence(
     embedding_model: Embeddings,
     vector_store: ChromaVectorStore,
     neo4j_driver: AsyncDriver,
-    role: str = "doctor",
+    role: str = "patient",
 ) -> ToolPayload:
     """
     处方审核完整流程：
     解析处方 → 并行校验（剂量/配伍/过敏/重复）→ LLM 生成审核报告。
     """
+    if role not in PRESCRIPTION_ROLES:
+        return ToolPayload(
+            content=INSUFFICIENT_EVIDENCE_MESSAGE,
+            evidence=[],
+            safety_code="ROLE_ACCESS_DENIED",
+        )
+
     prescription = await _parse_prescription(question, llm)
     drugs = prescription.get("drugs", [])
     patient = prescription.get("patient_info", {})
@@ -325,7 +332,7 @@ async def review_prescription(
     embedding_model: Embeddings,
     vector_store: ChromaVectorStore,
     neo4j_driver: AsyncDriver,
-    role: str = "doctor",
+    role: str = "patient",
 ) -> str:
     """兼容旧调用方：只返回处方审核的用户可见字符串。"""
     payload = await review_prescription_with_evidence(

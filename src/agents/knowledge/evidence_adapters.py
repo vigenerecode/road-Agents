@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
+from enum import Enum
 from hashlib import sha256
 from typing import Any
+from uuid import UUID
 
 from src.agents.knowledge.critic_models import (
     EvidenceAccessContext,
@@ -27,6 +29,21 @@ _DOCUMENT_METADATA_KEYS = {
 }
 
 
+class _UnsupportedEvidenceValue(TypeError):
+    pass
+
+
+def _json_key(value: Any) -> str:
+    safe = _json_safe(value)
+    if safe is None:
+        return "null"
+    if isinstance(safe, bool):
+        return "true" if safe else "false"
+    if isinstance(safe, (int, float, str)):
+        return str(safe)
+    raise _UnsupportedEvidenceValue("JSON object keys must be scalar")
+
+
 def _json_safe(value: Any) -> Any:
     """Return a deterministic, finite JSON-compatible representation."""
     if value is None or isinstance(value, (bool, int, str)):
@@ -39,13 +56,15 @@ def _json_safe(value: Any) -> Any:
         return "Infinity" if value > 0 else "-Infinity"
     if isinstance(value, Decimal):
         return format(value, "f")
-    if isinstance(value, (datetime, date)):
+    if isinstance(value, (datetime, date, time)):
         return value.isoformat()
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, Enum):
+        return _json_safe(value.value)
     if isinstance(value, Mapping):
-        return {
-            str(key): _json_safe(item)
-            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
-        }
+        items = [(_json_key(key), _json_safe(item)) for key, item in value.items()]
+        return {key: item for key, item in sorted(items)}
     if isinstance(value, (list, tuple)):
         return [_json_safe(item) for item in value]
     if isinstance(value, (set, frozenset)):
@@ -54,14 +73,15 @@ def _json_safe(value: Any) -> Any:
 
     if hasattr(value, "isoformat"):
         try:
-            return str(value.isoformat())
+            result = value.isoformat()
         except (TypeError, ValueError):
             pass
-    try:
-        mapped = dict(value)
-    except (TypeError, ValueError):
-        return str(value)
-    return _json_safe(mapped)
+        else:
+            if isinstance(result, str):
+                return result
+    raise _UnsupportedEvidenceValue(
+        f"unsupported evidence value type: {type(value).__name__}"
+    )
 
 
 def _canonical_json(value: Any) -> str:
@@ -88,7 +108,9 @@ def _packet_ids(source_type: str, identity: Any) -> tuple[str, str, str]:
 
 
 def _safe_basename(value: Any) -> str:
-    text = str(value or "").strip().replace("\\", "/")
+    if not isinstance(value, str):
+        return "未知文档"
+    text = value.strip().replace("\\", "/")
     if not text:
         return "未知文档"
     text = text.split("?", 1)[0].split("#", 1)[0].rstrip("/")
@@ -96,7 +118,10 @@ def _safe_basename(value: Any) -> str:
 
 
 def _safe_metadata_value(value: Any) -> Any | None:
-    safe = _json_safe(value)
+    try:
+        safe = _json_safe(value)
+    except _UnsupportedEvidenceValue:
+        return None
     if isinstance(safe, str):
         lowered = safe.lower()
         if "\\" in safe or "/" in safe or "://" in lowered:
@@ -119,12 +144,14 @@ def _document_metadata(hit: Mapping[str, Any]) -> dict[str, Any]:
     return metadata
 
 
-def _document_label(hit: Mapping[str, Any]) -> str:
+def document_source_label(hit: Mapping[str, Any]) -> str:
     name = _safe_basename(
         hit.get("title") or hit.get("doc_name") or hit.get("source") or ""
     )
     page = hit.get("page_number")
-    return f"{name}，第{page}页" if page not in (None, "") else name
+    if not isinstance(page, (int, str)) or isinstance(page, bool):
+        return name
+    return f"{name}，第{page}页" if page != "" else name
 
 
 def _score(hit: Mapping[str, Any]) -> float | None:
@@ -154,18 +181,23 @@ def document_hits_to_packets(
         text = hit.get("text")
         if not isinstance(text, str) or not text.strip():
             continue
-        metadata = _document_metadata(hit)
-        label = _document_label(hit)
-        identity: Any
-        if hit.get("id") not in (None, ""):
-            identity = {"chroma_id": _json_safe(hit["id"])}
-        else:
-            identity = {
-                "label": label,
-                "metadata": metadata,
-                "text": text,
-            }
-        evidence_id, source_id, citation_id = _packet_ids("document", identity)
+        try:
+            metadata = _document_metadata(hit)
+            label = document_source_label(hit)
+            identity: Any
+            if hit.get("id") not in (None, ""):
+                identity = {"chroma_id": _json_safe(hit["id"])}
+            else:
+                identity = {
+                    "label": label,
+                    "metadata": metadata,
+                    "text": text,
+                }
+            evidence_id, source_id, citation_id = _packet_ids(
+                "document", identity,
+            )
+        except _UnsupportedEvidenceValue:
+            continue
         if evidence_id in seen:
             continue
         seen.add(evidence_id)
@@ -202,7 +234,10 @@ def _records_to_packets(
     packets: list[EvidencePacket] = []
     seen: set[str] = set()
     for record in records:
-        content = _json_safe(record)
+        try:
+            content = _json_safe(record)
+        except _UnsupportedEvidenceValue:
+            continue
         if not isinstance(content, (dict, list)) or not content:
             continue
         evidence_id, source_id, citation_id = _packet_ids(source_type, content)
@@ -285,6 +320,7 @@ def rule_findings_to_packets(
 
 
 __all__ = [
+    "document_source_label",
     "document_hits_to_packets",
     "graph_records_to_packets",
     "rule_findings_to_packets",

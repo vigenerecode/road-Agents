@@ -642,7 +642,7 @@ async def search_sql_with_evidence(
     question: str,
     llm: BaseChatModel,
     db: AsyncSession,
-    role: str = "operator",
+    role: str = "patient",
 ) -> ToolPayload:
     if role not in OPERATION_ROLES:
         return ToolPayload(
@@ -692,7 +692,7 @@ async def search_sql(
     question: str,
     llm: BaseChatModel,
     db: AsyncSession,
-    role: str = "operator",
+    role: str = "patient",
 ) -> str:
     """兼容旧调用方：只返回 NL2SQL 的用户可见字符串。"""
     payload = await search_sql_with_evidence(question, llm, db, role=role)

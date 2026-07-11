@@ -38,7 +38,9 @@ async def test_search_sql_uses_executed_sql_when_generating_answer(monkeypatch):
     fake_llm = FakeLlm()
     monkeypatch.setattr(nl2sql, "_generate_sql", fake_generate_sql)
 
-    answer = await nl2sql.search_sql("有哪些疾病？", fake_llm, fake_db)
+    answer = await nl2sql.search_sql(
+        "有哪些疾病？", fake_llm, fake_db, role="operator"
+    )
 
     assert answer == "查询结果：急性胃肠炎"
     assert "SELECT name FROM diseases LIMIT 100" in fake_llm.prompt
@@ -103,6 +105,7 @@ async def test_review_prescription_returns_partial_report_when_one_check_fails(m
         embedding_model=None,
         vector_store=None,
         neo4j_driver=None,
+        role="doctor",
     )
 
     assert report == "处方审核报告"

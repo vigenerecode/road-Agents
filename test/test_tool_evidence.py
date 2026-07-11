@@ -185,6 +185,59 @@ def test_rule_adapter_is_stable_and_only_uses_deterministic_findings():
     assert packets[0].access_context.allowed_roles == PRESCRIPTION_ROLES
 
 
+def test_adapters_skip_opaque_identity_and_record_values():
+    adapters = _adapters()
+
+    first_docs = adapters.document_hits_to_packets(
+        [{"id": object(), "doc_name": "guide.pdf", "text": "证据"}],
+        tool_name="doc_rag_search",
+        role="patient",
+    )
+    second_docs = adapters.document_hits_to_packets(
+        [{"id": object(), "doc_name": "guide.pdf", "text": "证据"}],
+        tool_name="doc_rag_search",
+        role="patient",
+    )
+    graph_packets = adapters.graph_records_to_packets(
+        [{"opaque": object()}, {"stable": "record"}],
+        tool_name="graph_rag_search",
+        role="patient",
+    )
+
+    assert first_docs == []
+    assert second_docs == []
+    assert len(graph_packets) == 1
+    assert graph_packets[0].content["stable"] == "record"
+
+
+def test_document_context_sanitizes_windows_posix_and_url_paths():
+    context = doc_rag.format_doc_context([
+        {
+            "doc_name": r"C:\private\medical\windows.pdf",
+            "page_number": 1,
+            "text": "windows evidence",
+        },
+        {
+            "source": "/srv/private/posix.pdf",
+            "page_number": 2,
+            "text": "posix evidence",
+        },
+        {
+            "title": "https://example.test/private/url.pdf?token=secret",
+            "page_number": 3,
+            "text": "url evidence",
+        },
+    ])
+
+    assert "windows.pdf" in context
+    assert "posix.pdf" in context
+    assert "url.pdf" in context
+    assert r"C:\private" not in context
+    assert "/srv/private" not in context
+    assert "example.test/private" not in context
+    assert "token=secret" not in context
+
+
 async def test_doc_graph_sql_success_payloads_contain_raw_packets_not_llm_answers(
     monkeypatch,
 ):
@@ -290,6 +343,45 @@ async def test_empty_and_failure_payloads_are_explicit_with_stable_safety_codes(
         assert payload.evidence == []
         assert payload.evidence_count == 0
         assert payload.safety_code
+
+
+async def test_sql_defaults_to_patient_and_denies_before_any_dependency_call():
+    class FailDB:
+        async def execute(self, _statement):
+            raise AssertionError("unauthorized SQL must not execute")
+
+    payload = await nl2sql.search_sql_with_evidence(
+        "统计问题", FailIfCalledLLM(), FailDB()
+    )
+    text_result = await nl2sql.search_sql(
+        "统计问题", FailIfCalledLLM(), FailDB()
+    )
+
+    assert payload.evidence == []
+    assert payload.safety_code == "ROLE_ACCESS_DENIED"
+    assert "无权" in text_result
+
+
+async def test_prescription_defaults_to_patient_and_denies_before_parse(monkeypatch):
+    calls = {"parse": 0}
+
+    async def forbidden_parse(*_args, **_kwargs):
+        calls["parse"] += 1
+        raise AssertionError("unauthorized prescription must not parse")
+
+    monkeypatch.setattr(prescription_review, "_parse_prescription", forbidden_parse)
+
+    payload = await prescription_review.review_prescription_with_evidence(
+        "处方问题", FailIfCalledLLM(), object(), object(), object()
+    )
+    text_result = await prescription_review.review_prescription(
+        "处方问题", FailIfCalledLLM(), object(), object(), object()
+    )
+
+    assert calls["parse"] == 0
+    assert payload.evidence == []
+    assert payload.safety_code == "ROLE_ACCESS_DENIED"
+    assert text_result == INSUFFICIENT_EVIDENCE_MESSAGE
 
 
 async def test_fusion_unions_real_packets_and_discards_them_on_judge_rejection(

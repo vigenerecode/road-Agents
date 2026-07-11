@@ -158,6 +158,7 @@ async def test_nl2sql_no_rows_is_explicit_empty_evidence(monkeypatch):
         question="统计问题",
         llm=FailIfCalledLLM(),
         db=object(),
+        role="operator",
     )
 
     assert payload.content == "未查询到相关数据。"
@@ -186,6 +187,7 @@ async def test_prescription_all_checks_failed_is_explicit_zero_evidence(monkeypa
         embedding_model=None,
         vector_store=None,
         neo4j_driver=None,
+        role="doctor",
     )
 
     assert payload.content == INSUFFICIENT_EVIDENCE_MESSAGE
@@ -211,6 +213,7 @@ async def test_legacy_prescription_wrapper_blocks_zero_evidence_report(monkeypat
         embedding_model=object(),
         vector_store=object(),
         neo4j_driver=object(),
+        role="doctor",
     )
 
     assert report == INSUFFICIENT_EVIDENCE_MESSAGE
@@ -240,6 +243,7 @@ async def test_prescription_successful_zero_hit_checks_are_not_evidence(monkeypa
         embedding_model=object(),
         vector_store=object(),
         neo4j_driver=object(),
+        role="doctor",
     )
 
     assert payload.content == INSUFFICIENT_EVIDENCE_MESSAGE
