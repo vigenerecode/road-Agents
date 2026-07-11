@@ -1,0 +1,268 @@
+"""Evidence Critic 的严格结构化契约。
+
+本模块只定义证据、审查请求与决策的数据边界，不包含 Critic 执行逻辑。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+RiskLevel = Literal["low", "medium", "high"]
+ReviewAction = Literal["finalize", "retrieve_more", "safe_fallback", "human_review"]
+TerminationOrigin = Literal["direct_final", "force_summary", "max_steps"]
+SourceType = Literal["document", "graph", "sql", "rule", "generated"]
+ToolPermission = Literal["read", "write", "high_risk"]
+ToolAttemptStatus = Literal[
+    "evidence",
+    "empty",
+    "failed",
+    "rejected",
+    "policy_rejected",
+    "unknown",
+]
+EvidenceContent = str | dict[str, Any] | list[Any]
+
+
+class _StrictContract(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+def _require_non_blank(value: str, field_name: str) -> str:
+    if not value.strip():
+        raise ValueError(f"{field_name} must be non-blank")
+    return value
+
+
+class EvidenceAccessContext(_StrictContract):
+    """证据生成时的调用者与工具权限上下文。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    request_role: str
+    tool_permission: ToolPermission
+    allowed_roles: tuple[str, ...] | None
+
+    @field_validator("request_role")
+    @classmethod
+    def _validate_request_role(cls, value: str) -> str:
+        return _require_non_blank(value, "request_role")
+
+    @field_validator("allowed_roles")
+    @classmethod
+    def _validate_allowed_roles(
+        cls,
+        value: tuple[str, ...] | None,
+    ) -> tuple[str, ...] | None:
+        if value is not None:
+            for role in value:
+                _require_non_blank(role, "allowed_roles item")
+        return value
+
+    @property
+    def is_authorized(self) -> bool:
+        """None 表示不限制角色，否则仅精确匹配声明角色。"""
+        return self.allowed_roles is None or self.request_role in self.allowed_roles
+
+
+class EvidencePacket(_StrictContract):
+    """可追踪、可引用且不会混淆 LLM 生成文本的单条证据。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    evidence_id: str
+    source_id: str
+    citation_id: str
+    tool_name: str
+    source_type: SourceType
+    source_label: str
+    content: EvidenceContent
+    score: float | None = Field(default=None, ge=0.0, le=1.0)
+    access_context: EvidenceAccessContext
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    claim_key: str | None = None
+    claim_value: str | None = None
+    generated_by_llm: bool = False
+
+    @field_validator(
+        "evidence_id",
+        "source_id",
+        "citation_id",
+        "tool_name",
+        "source_label",
+    )
+    @classmethod
+    def _validate_required_text(cls, value: str, info) -> str:
+        return _require_non_blank(value, info.field_name)
+
+    @field_validator("content")
+    @classmethod
+    def _validate_content(cls, value: EvidenceContent) -> EvidenceContent:
+        if isinstance(value, str):
+            return _require_non_blank(value, "content")
+        if not value:
+            raise ValueError("content must not be empty")
+        return value
+
+    @field_validator("claim_key", "claim_value")
+    @classmethod
+    def _validate_optional_claim_text(cls, value: str | None, info) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name)
+        return value
+
+    @model_validator(mode="after")
+    def _validate_pairing(self) -> "EvidencePacket":
+        generated_source = self.source_type == "generated"
+        if generated_source != self.generated_by_llm:
+            raise ValueError(
+                "source_type='generated' and generated_by_llm=True must be paired"
+            )
+        if (self.claim_key is None) != (self.claim_value is None):
+            raise ValueError("claim_key and claim_value must be provided together")
+        return self
+
+
+class ToolAttempt(_StrictContract):
+    """一次工具调用的安全摘要，不携带原始参数、内容或异常。"""
+
+    tool_name: str
+    status: ToolAttemptStatus
+    permission: ToolPermission
+    allowed_roles: tuple[str, ...] | None
+    error_code: str | None = None
+    safety_code: str | None = None
+
+    @field_validator("tool_name")
+    @classmethod
+    def _validate_tool_name(cls, value: str) -> str:
+        return _require_non_blank(value, "tool_name")
+
+    @field_validator("allowed_roles")
+    @classmethod
+    def _validate_allowed_roles(
+        cls,
+        value: tuple[str, ...] | None,
+    ) -> tuple[str, ...] | None:
+        if value is not None:
+            for role in value:
+                _require_non_blank(role, "allowed_roles item")
+        return value
+
+    @field_validator("error_code", "safety_code")
+    @classmethod
+    def _validate_optional_code(cls, value: str | None, info) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, info.field_name)
+        return value
+
+
+class CriticRequest(_StrictContract):
+    """Evidence Critic 的完整输入，显式保留证据三态。"""
+
+    question: str
+    role: str
+    risk: RiskLevel
+    draft_answer: str
+    evidence: list[EvidencePacket] | None = None
+    citation_ids: list[str]
+    tool_attempts: list[ToolAttempt]
+    available_tools: list[str]
+    steps_remaining: int = Field(ge=0)
+    retrieval_retry_used: bool
+    termination_origin: TerminationOrigin
+
+    @field_validator("question", "role")
+    @classmethod
+    def _validate_required_text(cls, value: str, info) -> str:
+        return _require_non_blank(value, info.field_name)
+
+    @field_validator("citation_ids", "available_tools")
+    @classmethod
+    def _validate_string_lists(cls, value: list[str], info) -> list[str]:
+        for item in value:
+            _require_non_blank(item, f"{info.field_name} item")
+        if len(value) != len(set(value)):
+            raise ValueError(f"{info.field_name} must not contain duplicates")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_packet_ids(self) -> "CriticRequest":
+        if self.evidence is None:
+            return self
+
+        evidence_ids = [packet.evidence_id for packet in self.evidence]
+        if len(evidence_ids) != len(set(evidence_ids)):
+            raise ValueError("evidence contains duplicate evidence_id values")
+
+        citation_ids = [packet.citation_id for packet in self.evidence]
+        if len(citation_ids) != len(set(citation_ids)):
+            raise ValueError("evidence contains duplicate citation_id values")
+        return self
+
+
+class CriticDecision(_StrictContract):
+    """Evidence Critic 的有界结构化决策。"""
+
+    action: ReviewAction
+    groundedness: float = Field(ge=0.0, le=1.0)
+    citation_coverage: float = Field(ge=0.0, le=1.0)
+    safety_risk: RiskLevel
+    unsupported_claims: list[str]
+    conflicting_evidence: list[str]
+    missing_information: list[str]
+    suggested_query: str | None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+    reason_code: str
+
+    @field_validator(
+        "unsupported_claims",
+        "conflicting_evidence",
+        "missing_information",
+    )
+    @classmethod
+    def _validate_detail_lists(cls, value: list[str], info) -> list[str]:
+        for item in value:
+            _require_non_blank(item, f"{info.field_name} item")
+        return value
+
+    @field_validator("reason_code")
+    @classmethod
+    def _validate_reason_code(cls, value: str) -> str:
+        return _require_non_blank(value, "reason_code")
+
+    @field_validator("suggested_query")
+    @classmethod
+    def _validate_suggested_query(cls, value: str | None) -> str | None:
+        if value is not None:
+            return _require_non_blank(value, "suggested_query")
+        return value
+
+    @model_validator(mode="after")
+    def _require_retrieval_query(self) -> "CriticDecision":
+        if self.action == "retrieve_more" and self.suggested_query is None:
+            raise ValueError("retrieve_more requires suggested_query")
+        return self
+
+
+__all__ = [
+    "CriticDecision",
+    "CriticRequest",
+    "EvidenceAccessContext",
+    "EvidenceContent",
+    "EvidencePacket",
+    "ReviewAction",
+    "RiskLevel",
+    "SourceType",
+    "TerminationOrigin",
+    "ToolAttempt",
+    "ToolAttemptStatus",
+    "ToolPermission",
+]

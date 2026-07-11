@@ -5,6 +5,10 @@ import json
 import pytest
 from langchain_core.messages import AIMessage
 
+from src.agents.knowledge.critic_models import (
+    EvidenceAccessContext,
+    EvidencePacket,
+)
 from src.agents.knowledge.evidence_critic import review_evidence
 from src.agents.knowledge.react_runner import ReActToolRunner
 from src.agents.knowledge.tool_registry import ToolRegistry
@@ -114,7 +118,25 @@ def _registry() -> ToolRegistry:
         raise RuntimeError("downstream failed")
 
     async def succeed(_args):
-        return ToolPayload(content="可靠证据", evidence_count=1)
+        return ToolPayload(
+            content="可靠证据",
+            evidence=[
+                EvidencePacket(
+                    evidence_id="ev-graph-1",
+                    source_id="graph-1",
+                    citation_id="cit-graph-1",
+                    tool_name="graph_rag_search",
+                    source_type="graph",
+                    source_label="测试知识图谱",
+                    content="可靠证据",
+                    access_context=EvidenceAccessContext(
+                        request_role="patient",
+                        tool_permission="read",
+                        allowed_roles=None,
+                    ),
+                )
+            ],
+        )
 
     registry.register(ToolSpec(name="doc_rag_search", description="doc", handler=fail))
     registry.register(

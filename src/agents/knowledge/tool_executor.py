@@ -48,9 +48,13 @@ class ToolExecutor:
                 if isinstance(payload, ToolPayload):
                     content = payload.content
                     evidence_count = payload.evidence_count
+                    evidence = payload.evidence
+                    safety_code = payload.safety_code
                 else:
                     content = payload
                     evidence_count = None
+                    evidence = None
+                    safety_code = None
                 elapsed_ms = int((time.perf_counter() - start) * 1000)
                 return ToolResult.success(
                     tool_name=spec.name,
@@ -58,6 +62,8 @@ class ToolExecutor:
                     latency_ms=elapsed_ms,
                     retry_count=attempt,
                     evidence_count=evidence_count,
+                    evidence=evidence,
+                    safety_code=safety_code,
                 )
             except asyncio.TimeoutError:
                 elapsed_ms = int((time.perf_counter() - start) * 1000)

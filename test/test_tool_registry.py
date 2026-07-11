@@ -30,6 +30,35 @@ def _spec(name: str, handler, **kwargs) -> ToolSpec:
     )
 
 
+def _evidence_packet(**overrides):
+    from src.agents.knowledge.critic_models import (
+        EvidenceAccessContext,
+        EvidencePacket,
+    )
+
+    values = {
+        "evidence_id": "ev-1",
+        "source_id": "doc-1",
+        "citation_id": "cit-1",
+        "tool_name": "knowledge_search",
+        "source_type": "document",
+        "source_label": "临床指南",
+        "content": "完整原始证据内容",
+        "score": 0.9,
+        "access_context": EvidenceAccessContext(
+            request_role="doctor",
+            tool_permission="read",
+            allowed_roles=("doctor",),
+        ),
+        "metadata": {"section": "diagnosis"},
+        "claim_key": None,
+        "claim_value": None,
+        "generated_by_llm": False,
+    }
+    values.update(overrides)
+    return EvidencePacket(**values)
+
+
 async def test_unknown_tool_rejected():
     """调用未注册工具 → 返回 UnknownTool 失败，不抛异常。"""
     registry = ToolRegistry()
@@ -74,7 +103,7 @@ async def test_executor_preserves_explicit_empty_evidence():
     async def handler(_args):
         return ToolPayload(
             content="当前知识库中未找到相关内容。",
-            evidence_count=0,
+            evidence=[],
         )
 
     registry = ToolRegistry()
@@ -84,15 +113,35 @@ async def test_executor_preserves_explicit_empty_evidence():
 
     assert result.ok is True
     assert result.content == "当前知识库中未找到相关内容。"
+    assert result.evidence == []
     assert result.evidence_count == 0
     assert result.has_evidence is False
 
 
-async def test_executor_treats_legacy_text_evidence_as_unknown_and_unsafe():
-    """没有显式 evidence_count 的旧字符串结果不得被推断为证据。"""
+async def test_executor_normalizes_legacy_zero_count_to_explicit_empty():
+    """旧 evidence_count=0 仍兼容，但归一化为显式空 packet 列表。"""
 
     async def handler(_args):
-        return "legacy answer"
+        return ToolPayload(content="未命中", evidence_count=0)
+
+    registry = ToolRegistry()
+    registry.register(_spec("legacy_empty", handler))
+
+    result = await registry.dispatch("legacy_empty", {"question": "q"})
+
+    assert result.evidence == []
+    assert result.evidence_count == 0
+    assert result.has_evidence is False
+
+
+@pytest.mark.parametrize("legacy_content", ["legacy answer", {"answer": "x"}, ["x"]])
+async def test_executor_treats_plain_legacy_results_as_unknown_and_unsafe(
+    legacy_content,
+):
+    """旧 string/dict/list 结果不得靠内容 truthiness 推断成证据。"""
+
+    async def handler(_args):
+        return legacy_content
 
     registry = ToolRegistry()
     registry.register(_spec("legacy", handler))
@@ -100,8 +149,111 @@ async def test_executor_treats_legacy_text_evidence_as_unknown_and_unsafe():
     result = await registry.dispatch("legacy", {"question": "q"})
 
     assert result.ok is True
+    assert result.content is legacy_content
+    assert result.evidence is None
     assert result.evidence_count is None
     assert result.has_evidence is False
+
+
+async def test_executor_preserves_packet_identity_content_and_safety_code():
+    """结构化 packet、原始 content 与稳定 safety code 必须无损透传。"""
+    packet = _evidence_packet()
+    packets = [packet]
+    content = {"answer": "建议立即就医", "raw": [1, 2, 3]}
+
+    async def handler(_args):
+        return ToolPayload(
+            content=content,
+            evidence=packets,
+            safety_code="MEDICAL_SOURCE_VERIFIED",
+        )
+
+    result = await ToolExecutor().execute(
+        _spec("knowledge_search", handler),
+        {"question": "q"},
+    )
+
+    assert result.ok is True
+    assert result.content is content
+    assert result.evidence is packets
+    assert result.evidence[0] is packet
+    assert result.evidence_count == 1
+    assert result.safety_code == "MEDICAL_SOURCE_VERIFIED"
+    assert result.has_evidence is True
+
+
+async def test_positive_legacy_count_without_packets_stays_fail_closed():
+    """正 count 不能替代真实 packet，结构未知时必须 fail-closed。"""
+
+    async def handler(_args):
+        return ToolPayload(content="legacy claimed evidence", evidence_count=2)
+
+    result = await ToolExecutor().execute(
+        _spec("legacy_positive", handler),
+        {"question": "q"},
+    )
+
+    assert result.ok is True
+    assert result.evidence is None
+    assert result.evidence_count == 2
+    assert result.has_evidence is False
+
+
+async def test_generated_only_packets_do_not_satisfy_has_evidence():
+    """LLM 生成内容必须显式可区分，不能冒充原始证据。"""
+    generated = _evidence_packet(
+        source_type="generated",
+        generated_by_llm=True,
+        source_id="llm-1",
+        source_label="模型生成摘要",
+    )
+
+    async def handler(_args):
+        return ToolPayload(content="生成回答", evidence=[generated])
+
+    result = await ToolExecutor().execute(
+        _spec("generated_answer", handler),
+        {"question": "q"},
+    )
+
+    assert result.evidence_count == 1
+    assert result.has_evidence is False
+
+
+async def test_mixed_packets_satisfy_has_evidence_when_raw_evidence_exists():
+    raw = _evidence_packet()
+    generated = _evidence_packet(
+        evidence_id="ev-2",
+        source_id="llm-1",
+        citation_id="cit-2",
+        source_type="generated",
+        source_label="模型生成摘要",
+        generated_by_llm=True,
+    )
+
+    async def handler(_args):
+        return ToolPayload(content="组合结果", evidence=[generated, raw])
+
+    result = await ToolExecutor().execute(
+        _spec("mixed", handler),
+        {"question": "q"},
+    )
+
+    assert result.has_evidence is True
+
+
+def test_count_and_packet_length_mismatch_is_rejected():
+    packet = _evidence_packet()
+
+    with pytest.raises(ValueError):
+        ToolPayload(content="x", evidence=[packet], evidence_count=2)
+    with pytest.raises(ValueError):
+        ToolResult.success(
+            tool_name="knowledge_search",
+            content="x",
+            evidence=[packet],
+            evidence_count=2,
+        )
 
 
 async def test_timeout_returns_structured_error():

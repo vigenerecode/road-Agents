@@ -12,10 +12,40 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable
 
-# 工具权限级别：只读 / 写入 / 高风险（如处方审核，默认不自动重试）
-ToolPermission = Literal["read", "write", "high_risk"]
+from src.agents.knowledge.critic_models import EvidencePacket, ToolPermission
+
+
+def _validate_safety_code(safety_code: str | None) -> None:
+    if safety_code is not None and not safety_code.strip():
+        raise ValueError("safety_code must be non-blank")
+
+
+def _normalize_evidence_state(
+    evidence: list[EvidencePacket] | None,
+    evidence_count: int | None,
+) -> tuple[list[EvidencePacket] | None, int | None]:
+    if evidence_count is not None:
+        if isinstance(evidence_count, bool) or not isinstance(evidence_count, int):
+            raise TypeError("evidence_count must be an integer or None")
+        if evidence_count < 0:
+            raise ValueError("evidence_count must be non-negative")
+
+    if evidence is None:
+        if evidence_count == 0:
+            return [], 0
+        return None, evidence_count
+
+    if not isinstance(evidence, list):
+        raise TypeError("evidence must be a list of EvidencePacket or None")
+    if any(not isinstance(packet, EvidencePacket) for packet in evidence):
+        raise TypeError("evidence must contain only EvidencePacket instances")
+
+    packet_count = len(evidence)
+    if evidence_count is not None and evidence_count != packet_count:
+        raise ValueError("evidence_count must match the evidence packet count")
+    return evidence, packet_count
 
 
 @dataclass
@@ -50,19 +80,25 @@ class ToolSpec:
 
 @dataclass(frozen=True)
 class ToolPayload:
-    """工具成功执行后的内容与显式证据数量。
+    """工具成功执行后的内容与结构化证据。
 
-    `evidence_count=0` 表示成功但没有命中；正数表示存在可用证据。
-    尚未迁移的旧 handler 仍可直接返回任意内容，但 ToolResult 会以 None
-    表示证据语义未知；未知证据必须 fail-closed，不能靠内容非空推断。
+    `evidence` 保留 None（旧语义未知）、[]（显式空）和非空 packet 三态。
+    `evidence_count` 仅保留为兼容/trace 字段，不能单独证明存在证据。
     """
 
     content: Any
-    evidence_count: int
+    evidence_count: int | None = None
+    evidence: list[EvidencePacket] | None = None
+    safety_code: str | None = None
 
     def __post_init__(self) -> None:
-        if self.evidence_count < 0:
-            raise ValueError("evidence_count must be non-negative")
+        evidence, evidence_count = _normalize_evidence_state(
+            self.evidence,
+            self.evidence_count,
+        )
+        _validate_safety_code(self.safety_code)
+        object.__setattr__(self, "evidence", evidence)
+        object.__setattr__(self, "evidence_count", evidence_count)
 
 
 @dataclass
@@ -83,11 +119,24 @@ class ToolResult:
     retry_count: int = 0
     fallback_from: str | None = None  # 若本结果由降级产生，记录原始工具名
     evidence_count: int | None = None
+    evidence: list[EvidencePacket] | None = None
+    safety_code: str | None = None
+
+    def __post_init__(self) -> None:
+        self.evidence, self.evidence_count = _normalize_evidence_state(
+            self.evidence,
+            self.evidence_count,
+        )
+        _validate_safety_code(self.safety_code)
 
     @property
     def has_evidence(self) -> bool:
-        """仅显式正数证据才算成功；未知或失败结果一律 fail-closed。"""
-        return self.ok and self.evidence_count is not None and self.evidence_count > 0
+        """仅成功结果中至少一条非生成 packet 才算存在证据。"""
+        return (
+            self.ok
+            and bool(self.evidence)
+            and any(not packet.generated_by_llm for packet in self.evidence or [])
+        )
 
     @classmethod
     def success(
@@ -98,6 +147,8 @@ class ToolResult:
         retry_count: int = 0,
         fallback_from: str | None = None,
         evidence_count: int | None = None,
+        evidence: list[EvidencePacket] | None = None,
+        safety_code: str | None = None,
     ) -> "ToolResult":
         return cls(
             ok=True,
@@ -107,6 +158,8 @@ class ToolResult:
             retry_count=retry_count,
             fallback_from=fallback_from,
             evidence_count=evidence_count,
+            evidence=evidence,
+            safety_code=safety_code,
         )
 
     @classmethod
@@ -117,6 +170,7 @@ class ToolResult:
         error_message: str,
         latency_ms: int | None = None,
         retry_count: int = 0,
+        safety_code: str | None = None,
     ) -> "ToolResult":
         return cls(
             ok=False,
@@ -125,4 +179,5 @@ class ToolResult:
             error_message=error_message,
             latency_ms=latency_ms,
             retry_count=retry_count,
+            safety_code=safety_code,
         )

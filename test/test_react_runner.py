@@ -13,6 +13,10 @@ import json
 import pytest
 from langchain_core.messages import AIMessage
 
+from src.agents.knowledge.critic_models import (
+    EvidenceAccessContext,
+    EvidencePacket,
+)
 from src.agents.knowledge.react_runner import (
     INSUFFICIENT_EVIDENCE_MESSAGE,
     MAX_STEPS_SAFETY_MESSAGE,
@@ -78,13 +82,31 @@ def _tracer_in(tmp_path):
     return AgentTracer(persist=False, trace_dir=str(tmp_path))
 
 
+def _raw_evidence(content: str) -> EvidencePacket:
+    return EvidencePacket(
+        evidence_id="ev-doc-1",
+        source_id="doc-1",
+        citation_id="cit-doc-1",
+        tool_name="doc_rag_search",
+        source_type="document",
+        source_label="测试文档",
+        content=content,
+        access_context=EvidenceAccessContext(
+            request_role="patient",
+            tool_permission="read",
+            allowed_roles=None,
+        ),
+    )
+
+
 @pytest.mark.asyncio
 async def test_tool_call_then_final(tmp_path):
     """一次工具调用后给出 final_answer，正常终止。"""
     async def handler(args):
+        content = f"检索结果: {args['question']}"
         return ToolPayload(
-            content=f"检索结果: {args['question']}",
-            evidence_count=1,
+            content=content,
+            evidence=[_raw_evidence(content)],
         )
 
     reg = _registry_with(handler)
@@ -136,7 +158,7 @@ async def test_duplicate_call_blocked(tmp_path):
 
     async def handler(args):
         call_count["n"] += 1
-        return ToolPayload(content="结果", evidence_count=1)
+        return ToolPayload(content="结果", evidence=[_raw_evidence("结果")])
 
     reg = _registry_with(handler)
     # 连续两次相同调用，第三步 final
