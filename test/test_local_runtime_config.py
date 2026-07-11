@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from src.core.config import Settings
 from src.infra import vector_store
@@ -17,6 +18,13 @@ from src.infra import vector_store
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP_SCRIPT = ROOT / "scripts" / "setup_local.ps1"
+POWERSHELL_EXE = (
+    Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    / "System32"
+    / "WindowsPowerShell"
+    / "v1.0"
+    / "powershell.exe"
+)
 
 EXPECTED_REQUIREMENTS = {
     "alembic==1.18.4",
@@ -72,6 +80,29 @@ def test_settings_ignore_removed_keys_in_an_existing_env_file(tmp_path: Path) ->
     settings = Settings(_env_file=legacy_env)
 
     assert settings.VECTOR_STORE_PATH == "data/chroma"
+
+
+def test_settings_reject_unknown_key_in_an_existing_env_file(tmp_path: Path) -> None:
+    legacy_env = tmp_path / ".env"
+    legacy_env.write_text(
+        "MILVUS_HOST=localhost\n"
+        "MILVUS_PORT=19530\n"
+        "VECTOR_BACKEND=chroma\n"
+        "DB_PASSWROD=must-not-be-silently-ignored\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(_env_file=legacy_env)
+
+    assert "db_passwrod" in str(exc_info.value).lower()
+
+
+def test_settings_reject_unknown_constructor_argument() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(_env_file=None, DB_PASSWROD="must-not-be-silently-ignored")
+
+    assert "DB_PASSWROD" in str(exc_info.value)
 
 
 def test_vector_store_factory_has_only_the_chroma_path(
@@ -154,9 +185,13 @@ def test_setup_local_is_portable_and_powershell_51_parseable() -> None:
     assert re.search(r"\[string\]\s*\$PythonPath", source)
     assert re.search(r"\[string\]\s*\$VenvPath", source)
     assert "sys.version_info" in source
+    assert "sys.executable" in source
+    assert "sys.prefix" in source
+    assert "sys.base_prefix" in source
     assert re.search(r"(?i)Get-Command[^\r\n]+python", source)
     assert "-3.11" in source
     assert "python3.11" in source
+    assert "SkipInstall" not in source
     assert "Remove-Item" not in source
     assert "pip install --upgrade" not in source.lower()
 
@@ -170,7 +205,7 @@ def test_setup_local_is_portable_and_powershell_51_parseable() -> None:
     )
     result = subprocess.run(
         [
-            "powershell.exe",
+            str(POWERSHELL_EXE),
             "-NoProfile",
             "-NonInteractive",
             "-Command",
@@ -185,17 +220,83 @@ def test_setup_local_is_portable_and_powershell_51_parseable() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell behavior test")
-def test_setup_local_creates_requested_venv_and_preserves_existing_env(
-    tmp_path: Path,
-) -> None:
-    assert sys.version_info[:2] == (3, 11)
-    project_root = tmp_path / "fake-project"
+def _create_fake_setup_project(tmp_path: Path, name: str) -> tuple[Path, Path]:
+    project_root = tmp_path / name
     scripts_path = project_root / "scripts"
     scripts_path.mkdir(parents=True)
     copied_script = scripts_path / "setup_local.ps1"
     shutil.copy2(SETUP_SCRIPT, copied_script)
     (project_root / "requirements.txt").write_text("", encoding="utf-8")
+    return project_root, copied_script
+
+
+def _write_python_forwarder(
+    path: Path,
+    interpreter: Path,
+    *,
+    invocation_marker: Path | None = None,
+    python_path: Path | None = None,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["@echo off"]
+    if invocation_marker is not None:
+        lines.append(f'>>"{invocation_marker}" echo invoked')
+    if python_path is not None:
+        lines.append(f'set "PYTHONPATH={python_path}"')
+    lines.extend((f'"{interpreter}" %*', "exit /b %ERRORLEVEL%"))
+    path.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
+
+
+def _run_setup(
+    copied_script: Path,
+    project_root: Path,
+    *arguments: str,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            str(POWERSHELL_EXE),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(copied_script),
+            *arguments,
+        ],
+        cwd=project_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _isolate_base_python_pip(tmp_path: Path, env: dict[str, str]) -> Path:
+    shadow_root = tmp_path / "pip-shadow"
+    pip_package = shadow_root / "pip"
+    pip_package.mkdir(parents=True)
+    (pip_package / "__init__.py").write_text("", encoding="utf-8")
+    invocation_marker = tmp_path / "base-pip-was-invoked.txt"
+    (pip_package / "__main__.py").write_text(
+        "from pathlib import Path\n"
+        f"Path({str(invocation_marker)!r}).write_text('invoked', encoding='utf-8')\n"
+        "raise SystemExit(86)\n",
+        encoding="utf-8",
+    )
+    env["PYTHONPATH"] = str(shadow_root)
+    env["PIP_REQUIRE_VIRTUALENV"] = "true"
+    return invocation_marker
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell behavior test")
+def test_setup_local_creates_requested_venv_and_preserves_existing_env(
+    tmp_path: Path,
+) -> None:
+    assert sys.version_info[:2] == (3, 11)
+    project_root, copied_script = _create_fake_setup_project(
+        tmp_path, "fake-project"
+    )
     (project_root / ".env.example").write_text(
         "APP_NAME=from-example\n",
         encoding="utf-8",
@@ -205,24 +306,13 @@ def test_setup_local_creates_requested_venv_and_preserves_existing_env(
     env_path.write_bytes(sentinel)
     venv_path = tmp_path / "requested-venv"
 
-    result = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(copied_script),
-            "-PythonPath",
-            sys.executable,
-            "-VenvPath",
-            str(venv_path),
-        ],
-        cwd=project_root,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = _run_setup(
+        copied_script,
+        project_root,
+        "-PythonPath",
+        sys.executable,
+        "-VenvPath",
+        str(venv_path),
     )
 
     output = result.stdout + result.stderr
@@ -248,33 +338,28 @@ def test_setup_local_creates_requested_venv_and_preserves_existing_env(
 def test_setup_local_rejects_non_311_existing_venv_without_deleting_it(
     tmp_path: Path,
 ) -> None:
-    assert SETUP_SCRIPT.exists()
+    project_root, copied_script = _create_fake_setup_project(
+        tmp_path, "reject-non-311"
+    )
     venv_path = tmp_path / "existing-venv"
     scripts_path = venv_path / "Scripts"
     scripts_path.mkdir(parents=True)
     fake_python = scripts_path / "python.exe"
     shutil.copy2(os.environ["ComSpec"], fake_python)
+    (venv_path / "pyvenv.cfg").write_text(
+        "home = C:\\not-python-311\n",
+        encoding="utf-8",
+    )
     marker = venv_path / "keep-me.txt"
     marker.write_text("must survive", encoding="utf-8")
 
-    result = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(SETUP_SCRIPT),
-            "-PythonPath",
-            sys.executable,
-            "-VenvPath",
-            str(venv_path),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
+    result = _run_setup(
+        copied_script,
+        project_root,
+        "-PythonPath",
+        sys.executable,
+        "-VenvPath",
+        str(venv_path),
     )
 
     output = result.stdout + result.stderr
@@ -282,3 +367,221 @@ def test_setup_local_rejects_non_311_existing_venv_without_deleting_it(
     assert "Python 3.11" in output
     assert marker.read_text(encoding="utf-8") == "must survive"
     assert fake_python.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell behavior test")
+def test_setup_local_explicit_python_name_uses_first_application_match(
+    tmp_path: Path,
+) -> None:
+    assert sys.version_info[:2] == (3, 11)
+    project_root, copied_script = _create_fake_setup_project(
+        tmp_path, "explicit-python-resolution"
+    )
+    first_bin = tmp_path / "first-bin"
+    second_bin = tmp_path / "second-bin"
+    first_marker = tmp_path / "first-python-invoked.txt"
+    second_marker = tmp_path / "second-python-invoked.txt"
+    _write_python_forwarder(
+        first_bin / "python.cmd",
+        Path(sys.executable),
+        invocation_marker=first_marker,
+    )
+    _write_python_forwarder(
+        second_bin / "python.cmd",
+        Path(sys.executable),
+        invocation_marker=second_marker,
+    )
+    venv_path = tmp_path / "explicit-requested-venv"
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join(
+        (str(first_bin), str(second_bin), str(Path(os.environ["SystemRoot"]) / "System32"))
+    )
+
+    result = _run_setup(
+        copied_script,
+        project_root,
+        "-PythonPath",
+        "python",
+        "-VenvPath",
+        str(venv_path),
+        env=env,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (venv_path / "Scripts" / "python.exe").exists()
+    assert first_marker.exists()
+    assert not second_marker.exists()
+    assert "System.Object[]" not in output
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell behavior test")
+def test_setup_local_auto_discovery_checks_each_python_source_in_order(
+    tmp_path: Path,
+) -> None:
+    assert sys.version_info[:2] == (3, 11)
+    project_root, copied_script = _create_fake_setup_project(
+        tmp_path, "automatic-python-resolution"
+    )
+    first_bin = tmp_path / "non-311-bin"
+    second_bin = tmp_path / "python-311-bin"
+    fake_site = tmp_path / "fake-python-310-site"
+    fake_site.mkdir()
+    (fake_site / "sitecustomize.py").write_text(
+        "import sys\nsys.version_info = (3, 10, 0, 'final', 0)\n",
+        encoding="utf-8",
+    )
+    first_marker = tmp_path / "non-311-invoked.txt"
+    second_marker = tmp_path / "python-311-invoked.txt"
+    _write_python_forwarder(
+        first_bin / "python.cmd",
+        Path(sys.executable),
+        invocation_marker=first_marker,
+        python_path=fake_site,
+    )
+    _write_python_forwarder(
+        second_bin / "python.cmd",
+        Path(sys.executable),
+        invocation_marker=second_marker,
+    )
+    venv_path = tmp_path / "auto-requested-venv"
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join(
+        (str(first_bin), str(second_bin), str(Path(os.environ["SystemRoot"]) / "System32"))
+    )
+
+    result = _run_setup(
+        copied_script,
+        project_root,
+        "-VenvPath",
+        str(venv_path),
+        env=env,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert (venv_path / "Scripts" / "python.exe").exists()
+    assert first_marker.exists()
+    assert second_marker.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell behavior test")
+def test_setup_local_requires_pyvenv_cfg_and_preserves_directory(
+    tmp_path: Path,
+) -> None:
+    project_root, copied_script = _create_fake_setup_project(
+        tmp_path, "missing-pyvenv-config"
+    )
+    venv_path = tmp_path / "missing-pyvenv-cfg"
+    scripts_path = venv_path / "Scripts"
+    scripts_path.mkdir(parents=True)
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "py.exe", scripts_path / "python.exe")
+    marker = venv_path / "keep-me.txt"
+    marker.write_text("must survive", encoding="utf-8")
+    env = os.environ.copy()
+    pip_marker = _isolate_base_python_pip(tmp_path, env)
+
+    result = _run_setup(
+        copied_script,
+        project_root,
+        "-VenvPath",
+        str(venv_path),
+        env=env,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "pyvenv.cfg" in output
+    assert "Installing pinned project dependencies" not in output
+    assert marker.read_text(encoding="utf-8") == "must survive"
+    assert not pip_marker.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell behavior test")
+def test_setup_local_rejects_real_311_interpreter_outside_target_venv(
+    tmp_path: Path,
+) -> None:
+    project_root, copied_script = _create_fake_setup_project(
+        tmp_path, "wrong-venv-identity"
+    )
+    venv_path = tmp_path / "fake-target-venv"
+    scripts_path = venv_path / "Scripts"
+    scripts_path.mkdir(parents=True)
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "py.exe", scripts_path / "python.exe")
+    (venv_path / "pyvenv.cfg").write_text(
+        "home = C:\\not-the-target-venv\n",
+        encoding="utf-8",
+    )
+    marker = venv_path / "keep-me.txt"
+    marker.write_text("must survive", encoding="utf-8")
+    env = os.environ.copy()
+    pip_marker = _isolate_base_python_pip(tmp_path, env)
+
+    result = _run_setup(
+        copied_script,
+        project_root,
+        "-VenvPath",
+        str(venv_path),
+        env=env,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "venv identity" in output.lower()
+    assert "Installing pinned project dependencies" not in output
+    assert marker.read_text(encoding="utf-8") == "must survive"
+    assert not pip_marker.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell behavior test")
+def test_setup_local_validates_new_venv_identity_before_installing(
+    tmp_path: Path,
+) -> None:
+    project_root, copied_script = _create_fake_setup_project(
+        tmp_path, "wrong-new-venv-identity"
+    )
+    creator = tmp_path / "fake-venv-creator.cmd"
+    creator.write_text(
+        "\r\n".join(
+            (
+                "@echo off",
+                'if /I "%~1"=="-m" goto maybe_create',
+                "goto forward",
+                ":maybe_create",
+                'if /I not "%~2"=="venv" goto forward',
+                'mkdir "%~3\\Scripts"',
+                f'copy /Y "{Path(os.environ["SystemRoot"]) / "py.exe"}" '
+                '"%~3\\Scripts\\python.exe" >nul',
+                '>"%~3\\pyvenv.cfg" echo home = C:\\not-the-target-venv',
+                '>"%~3\\keep-me.txt" echo must survive',
+                "exit /b 0",
+                ":forward",
+                f'"{Path(sys.executable)}" %*',
+                "exit /b %ERRORLEVEL%",
+            )
+        )
+        + "\r\n",
+        encoding="ascii",
+    )
+    venv_path = tmp_path / "new-fake-target-venv"
+    env = os.environ.copy()
+    pip_marker = _isolate_base_python_pip(tmp_path, env)
+
+    result = _run_setup(
+        copied_script,
+        project_root,
+        "-PythonPath",
+        str(creator),
+        "-VenvPath",
+        str(venv_path),
+        env=env,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "new venv identity" in output.lower()
+    assert "Installing pinned project dependencies" not in output
+    assert (venv_path / "keep-me.txt").read_text(encoding="utf-8").strip() == (
+        "must survive"
+    )
+    assert not pip_marker.exists()

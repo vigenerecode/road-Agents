@@ -1,9 +1,16 @@
 # 读取环境变量
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
+
+
+_REMOVED_DOTENV_KEYS = {
+    "MILVUS_HOST",
+    "MILVUS_PORT",
+    "VECTOR_BACKEND",
+}
 
 class Settings(BaseSettings):
     APP_NAME: str = "tiangong-agent"
@@ -61,6 +68,31 @@ class Settings(BaseSettings):
     MINERU_BACKEND: str = ""
     MINERU_TIMEOUT: int = 60
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[object, ...]:
+        del settings_cls
+
+        def filtered_dotenv_settings() -> dict[str, Any]:
+            values = dotenv_settings()
+            return {
+                key: value
+                for key, value in values.items()
+                if key.upper() not in _REMOVED_DOTENV_KEYS
+            }
+
+        return (
+            init_settings,
+            env_settings,
+            filtered_dotenv_settings,
+            file_secret_settings,
+        )
 
 
     @property
@@ -74,7 +106,7 @@ class Settings(BaseSettings):
     model_config = {
         "env_file": ".env",
         "env_file_encoding": "utf-8",
-        "extra": "ignore",
+        "extra": "forbid",
     }
 
 # 保存到内存缓存中。以后直接获取。

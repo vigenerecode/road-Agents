@@ -8,7 +8,7 @@ This is a Python 3.11 FastAPI project for medical agent workflows.
 - `src/api/routers/` contains HTTP endpoints, currently including chat routes.
 - `src/agents/` contains agent logic: `inquiry/` for the smart consultation flow, `knowledge/` for multi-channel RAG, `workers/` for specialist agents, and `tools/` for LangChain tools.
 - `src/core/` holds settings, exceptions, logging, schemas, and repository helpers.
-- `src/infra/` contains PostgreSQL, Redis, Milvus, MinIO, and Neo4j clients.
+- `src/infra/` contains PostgreSQL, Redis, Chroma, MinIO, and Neo4j clients.
 - `src/modules/medical/` defines SQLAlchemy medical data models.
 - `scripts/` contains data initialization jobs.
 - `alembic/` contains database migrations.
