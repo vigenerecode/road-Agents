@@ -14,35 +14,69 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from loguru import logger
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from src.agents.knowledge.evidence_critic import review_evidence
+from src.agents.knowledge.critic_models import (
+    CriticDecision,
+    CriticRequest,
+    EvidencePacket,
+    ToolAttempt,
+)
+from src.agents.knowledge.critic_policy import classify_risk, review_critic_request
 from src.agents.knowledge.react_prompts import REACT_SYSTEM_PROMPT, build_tools_desc
 from src.agents.knowledge.safety import (
+    HUMAN_REVIEW_MESSAGE,
     INSUFFICIENT_EVIDENCE_MESSAGE,
     MAX_STEPS_SAFETY_MESSAGE,
+    ROLE_ACCESS_DENIED_MESSAGE,
+    SQL_POLICY_REJECTED_MESSAGE,
 )
 from src.agents.knowledge.tool_registry import ToolRegistry
 from src.infra.agent_trace import AgentTracer
 
 # 默认步数上限：4 步足够覆盖"换一次工具 + 融合"的场景，避免无限循环
 DEFAULT_MAX_STEPS = 4
+_INVALID_CITATION_SENTINEL = "INVALID_CITATION_INPUT"
+_SAFE_SAFETY_CODES = frozenset({
+    "ROLE_ACCESS_DENIED",
+    "SQL_POLICY_REJECTED",
+    "HALLUCINATION_CHECK_FAILED",
+    "JUDGE_UNAVAILABLE",
+    "JUDGE_REJECTED",
+    "DOC_NO_EVIDENCE",
+    "GRAPH_NO_EVIDENCE",
+    "GRAPH_RETRIEVAL_FAILED",
+    "SQL_NO_EVIDENCE",
+    "FUSION_NO_EVIDENCE",
+    "PRESCRIPTION_NO_EVIDENCE",
+    "PRESCRIPTION_PARSE_FAILED",
+    "NO_EVIDENCE",
+})
+_SAFE_ERROR_CODES = {
+    "Timeout": "TOOL_TIMEOUT",
+    "UnknownTool": "TOOL_UNKNOWN",
+    "InvalidArguments": "TOOL_INVALID_ARGUMENTS",
+    "ToolExecutionError": "TOOL_EXECUTION_FAILED",
+}
 
 
 @dataclass
 class ReActResult:
     """ReAct 运行的最终结果。"""
 
-    answer: str
+    answer: str = field(repr=False)
     steps: int
     stop_reason: str  # final_answer / max_steps / parse_error / bad_action
     trace_id: str
     tool_calls: list[str]  # 依次调用的工具名，便于评估工具选择
+    evidence: list[EvidencePacket] | None = field(default=None, repr=False)
+    tool_attempts: tuple[ToolAttempt, ...] = field(default_factory=tuple)
+    gate_action: str | None = None
 
 
 class ReActToolRunner:
@@ -54,11 +88,13 @@ class ReActToolRunner:
         registry: ToolRegistry,
         max_steps: int = DEFAULT_MAX_STEPS,
         tracer: AgentTracer | None = None,
+        role: str = "patient",
     ):
         self.llm = llm
         self.registry = registry
         self.max_steps = max_steps
         self.tracer = tracer or AgentTracer()
+        self.role = role.strip() or "patient"
 
     async def run(self, question: str) -> ReActResult:
         """执行 ReAct 循环的公开入口：包一层顶层异常兜底。
@@ -84,7 +120,10 @@ class ReActToolRunner:
 
     async def _run_inner(self, question: str) -> ReActResult:
         """执行 ReAct 循环，返回最终回答与运行元信息。"""
-        tools_desc = build_tools_desc(self.registry.list_specs())
+        visible_specs = [
+            spec for spec in self.registry.list_specs() if spec.visible_to(self.role)
+        ]
+        tools_desc = build_tools_desc(visible_specs)
         system_prompt = REACT_SYSTEM_PROMPT.format(tools_desc=tools_desc)
 
         # 对话历史：system + 初始问题，后续把 observation 作为 Human 消息回填
@@ -95,9 +134,12 @@ class ReActToolRunner:
 
         seen_calls: set[tuple[str, str]] = set()  # (tool_name, args_key) 去重
         tool_calls: list[str] = []
-        successful_evidence_count = 0
-        failed_tool_count = 0
-        empty_tool_count = 0
+        packets: list[EvidencePacket] = []
+        packets_by_evidence_id: dict[str, EvidencePacket] = {}
+        packets_by_citation_id: dict[str, EvidencePacket] = {}
+        legacy_unknown_seen = False
+        tool_attempts: list[ToolAttempt] = []
+        retrieval_retry_used = False
 
         for step in range(1, self.max_steps + 1):
             action = await self._decide(messages)
@@ -117,45 +159,60 @@ class ReActToolRunner:
             # 最终回答
             if act_type == "final_answer":
                 answer = str(action.get("answer") or "").strip() or "未能生成有效回答。"
-                available_tool_count = len(self.registry.list_specs())
-                decision = review_evidence(
-                    tool_call_count=len(tool_calls),
-                    successful_evidence_count=successful_evidence_count,
-                    failed_tool_count=failed_tool_count,
-                    alternative_tools_available=(
-                        len(set(tool_calls)) < available_tool_count
-                    ),
+                evidence = self._evidence_snapshot(
+                    packets, legacy_unknown_seen=legacy_unknown_seen,
+                )
+                decision = self._review_candidate(
+                    question=question,
+                    draft_answer=answer,
+                    citation_ids=action.get("sources"),
+                    evidence=evidence,
+                    tool_attempts=tool_attempts,
                     steps_remaining=self.max_steps - step,
-                    empty_tool_count=empty_tool_count,
+                    retrieval_retry_used=retrieval_retry_used,
+                    termination_origin="direct_final",
                 )
-                critic_status = {
-                    "finalize": "ok",
-                    "retrieve_more": "skipped",
-                    "safe_fallback": "failed",
-                }[decision.action]
-                self.tracer.record(
-                    node="evidence_critic",
-                    status=critic_status,
-                    event_code=f"EVIDENCE_{decision.action.upper()}",
-                )
+                self._record_gate(decision)
                 if decision.action == "retrieve_more":
+                    retrieval_retry_used = True
                     messages.append(HumanMessage(content=(
                         "observation: 当前证据不足，请改用尚未尝试的工具继续检索。"
                     )))
                     continue
                 if decision.action == "safe_fallback":
                     return self._finish(
-                        INSUFFICIENT_EVIDENCE_MESSAGE,
+                        self._fallback_message(decision),
                         step,
                         "insufficient_evidence",
                         tool_calls,
+                        evidence=evidence,
+                        tool_attempts=tool_attempts,
+                        gate_action=decision.action,
+                    )
+                if decision.action == "human_review":
+                    return self._finish(
+                        self._human_review_message(decision),
+                        step,
+                        "human_review",
+                        tool_calls,
+                        evidence=evidence,
+                        tool_attempts=tool_attempts,
+                        gate_action=decision.action,
                     )
                 self.tracer.record(
                     node="final_answer",
                     status="ok",
                     event_code="FINAL_ANSWER",
                 )
-                return self._finish(answer, step, "final_answer", tool_calls)
+                return self._finish(
+                    answer,
+                    step,
+                    "final_answer",
+                    tool_calls,
+                    evidence=evidence,
+                    tool_attempts=tool_attempts,
+                    gate_action=decision.action,
+                )
 
             # 工具调用
             if act_type == "tool_call":
@@ -163,7 +220,8 @@ class ReActToolRunner:
                 arguments = action.get("arguments") or {}
 
                 # 未注册工具：拒绝，回填 observation 让模型换工具
-                if not self.registry.has(tool_name):
+                spec = self.registry.get(tool_name)
+                if spec is None or not spec.visible_to(self.role):
                     obs = "所选工具不存在，请从可用工具列表中选择。"
                     self.tracer.record(
                         node="tool_call",
@@ -193,12 +251,26 @@ class ReActToolRunner:
 
                 # 执行（走 Registry：超时/重试/降级/异常隔离）
                 result = await self.registry.dispatch(tool_name, arguments)
-                if result.has_evidence:
-                    successful_evidence_count += 1
-                elif not result.ok:
-                    failed_tool_count += 1
-                else:
-                    empty_tool_count += 1
+                tool_attempts.extend(self._summarize_dispatch(spec, result))
+                if result.evidence is None:
+                    legacy_unknown_seen = True
+                elif result.evidence:
+                    for packet in result.evidence:
+                        existing = (
+                            packets_by_evidence_id.get(packet.evidence_id)
+                            or packets_by_citation_id.get(packet.citation_id)
+                        )
+                        if existing is not None:
+                            if packet != existing:
+                                tool_attempts[-1] = tool_attempts[-1].model_copy(
+                                    update={
+                                        "safety_code": "EVIDENCE_ID_CONFLICT",
+                                    },
+                                )
+                            continue
+                        packets_by_evidence_id[packet.evidence_id] = packet
+                        packets_by_citation_id[packet.citation_id] = packet
+                        packets.append(packet)
                 self.tracer.record(
                     node="tool_call",
                     tool_name=tool_name,
@@ -209,10 +281,48 @@ class ReActToolRunner:
                         else "TOOL_EMPTY" if result.ok else "TOOL_FAILED"
                     ),
                 )
-                observation = (
-                    str(result.content) if result.ok
-                    else f"工具调用失败（{result.error_type or 'ToolExecutionError'}）"
-                )
+                if result.safety_code in {
+                    "ROLE_ACCESS_DENIED",
+                    "SQL_POLICY_REJECTED",
+                    "HALLUCINATION_CHECK_FAILED",
+                    "JUDGE_UNAVAILABLE",
+                    "JUDGE_REJECTED",
+                }:
+                    evidence = self._evidence_snapshot(
+                        packets,
+                        legacy_unknown_seen=legacy_unknown_seen,
+                    )
+                    decision = self._review_candidate(
+                        question=question,
+                        draft_answer=INSUFFICIENT_EVIDENCE_MESSAGE,
+                        citation_ids=[],
+                        evidence=evidence,
+                        tool_attempts=tool_attempts,
+                        steps_remaining=self.max_steps - step,
+                        retrieval_retry_used=retrieval_retry_used,
+                        termination_origin="direct_final",
+                    )
+                    self._record_gate(decision)
+                    if decision.action == "human_review":
+                        return self._finish(
+                            self._human_review_message(decision),
+                            step,
+                            "human_review",
+                            tool_calls,
+                            evidence=evidence,
+                            tool_attempts=tool_attempts,
+                            gate_action=decision.action,
+                        )
+                    return self._finish(
+                        self._fallback_message(decision),
+                        step,
+                        "insufficient_evidence",
+                        tool_calls,
+                        evidence=evidence,
+                        tool_attempts=tool_attempts,
+                        gate_action=decision.action,
+                    )
+                observation = self._observation(result)
                 messages.append(HumanMessage(content=f"observation: {observation}"))
                 continue
 
@@ -232,12 +342,197 @@ class ReActToolRunner:
             status="failed",
             event_code="MAX_STEPS_REACHED",
         )
+        evidence = self._evidence_snapshot(
+            packets, legacy_unknown_seen=legacy_unknown_seen,
+        )
+        decision = self._review_candidate(
+            question=question,
+            draft_answer=MAX_STEPS_SAFETY_MESSAGE,
+            citation_ids=[],
+            evidence=evidence,
+            tool_attempts=tool_attempts,
+            steps_remaining=0,
+            retrieval_retry_used=retrieval_retry_used,
+            termination_origin="max_steps",
+        )
+        self._record_gate(decision)
         return self._finish(
             MAX_STEPS_SAFETY_MESSAGE,
             self.max_steps,
             "max_steps",
             tool_calls,
+            evidence=evidence,
+            tool_attempts=tool_attempts,
+            gate_action=decision.action,
         )
+
+    def review_force_summary_candidate(
+        self,
+        *,
+        question: str,
+        draft_answer: str,
+        citation_ids: object,
+        evidence: list[EvidencePacket] | None,
+        tool_attempts: list[ToolAttempt],
+        steps_remaining: int,
+        retrieval_retry_used: bool,
+    ) -> CriticDecision:
+        """P8 可复用的 force-summary 接口；生产 max-step 不调用 LLM。"""
+        return self._review_candidate(
+            question=question,
+            draft_answer=draft_answer,
+            citation_ids=citation_ids,
+            evidence=evidence,
+            tool_attempts=tool_attempts,
+            steps_remaining=steps_remaining,
+            retrieval_retry_used=retrieval_retry_used,
+            termination_origin="force_summary",
+        )
+
+    def _review_candidate(
+        self,
+        *,
+        question: str,
+        draft_answer: str,
+        citation_ids: object,
+        evidence: list[EvidencePacket] | None,
+        tool_attempts: list[ToolAttempt],
+        steps_remaining: int,
+        retrieval_retry_used: bool,
+        termination_origin: str,
+    ) -> CriticDecision:
+        normalized_citations = self._normalize_citations(citation_ids)
+        request = CriticRequest(
+            question=question.strip() or "UNSPECIFIED_MEDICAL_REQUEST",
+            role=self.role,
+            risk=classify_risk(question),
+            draft_answer=draft_answer.strip() or INSUFFICIENT_EVIDENCE_MESSAGE,
+            evidence=evidence,
+            citation_ids=normalized_citations,
+            tool_attempts=list(tool_attempts),
+            available_tools=self._visible_tool_names(),
+            steps_remaining=max(0, steps_remaining),
+            retrieval_retry_used=retrieval_retry_used,
+            termination_origin=termination_origin,
+        )
+        return review_critic_request(request)
+
+    @staticmethod
+    def _normalize_citations(value: object) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            return [_INVALID_CITATION_SENTINEL]
+        if any(not isinstance(item, str) or not item.strip() for item in value):
+            return [_INVALID_CITATION_SENTINEL]
+        citations = [item.strip() for item in value]
+        if len(citations) != len(set(citations)):
+            return [_INVALID_CITATION_SENTINEL]
+        return citations
+
+    def _visible_tool_names(self) -> list[str]:
+        return list(dict.fromkeys(
+            spec.name
+            for spec in self.registry.list_specs()
+            if spec.visible_to(self.role)
+        ))
+
+    @staticmethod
+    def _evidence_snapshot(
+        packets: list[EvidencePacket], *, legacy_unknown_seen: bool,
+    ) -> list[EvidencePacket] | None:
+        if packets:
+            return list(packets)
+        return None if legacy_unknown_seen else []
+
+    def _summarize_dispatch(self, spec, result) -> list[ToolAttempt]:
+        if result.fallback_from == spec.name and result.tool_name != spec.name:
+            primary = ToolAttempt(
+                tool_name=spec.name,
+                status="failed",
+                permission=spec.permission,
+                allowed_roles=spec.allowed_roles,
+                error_code="TOOL_EXECUTION_FAILED",
+            )
+            fallback_spec = self.registry.get(result.tool_name)
+            if fallback_spec is None:
+                return [primary]
+            return [primary, self._summarize_attempt(fallback_spec, result)]
+        return [self._summarize_attempt(spec, result)]
+
+    @staticmethod
+    def _summarize_attempt(spec, result) -> ToolAttempt:
+        safety_code = (
+            result.safety_code
+            if result.safety_code in _SAFE_SAFETY_CODES
+            else None
+        )
+        if safety_code == "ROLE_ACCESS_DENIED":
+            status = "rejected"
+        elif safety_code == "SQL_POLICY_REJECTED":
+            status = "policy_rejected"
+        elif not result.ok:
+            status = "failed"
+        elif result.evidence is None:
+            status = "unknown"
+        elif result.evidence:
+            status = "evidence"
+        else:
+            status = "empty"
+        return ToolAttempt(
+            tool_name=spec.name,
+            status=status,
+            permission=spec.permission,
+            allowed_roles=spec.allowed_roles,
+            error_code=(
+                _SAFE_ERROR_CODES.get(result.error_type, "TOOL_EXECUTION_FAILED")
+                if not result.ok
+                else None
+            ),
+            safety_code=safety_code,
+        )
+
+    @staticmethod
+    def _observation(result) -> str:
+        if not result.ok:
+            code = _SAFE_ERROR_CODES.get(
+                result.error_type,
+                "TOOL_EXECUTION_FAILED",
+            )
+            return f"工具调用失败（{code}）"
+        content = str(result.content)
+        citations = [
+            f"{packet.citation_id}:{packet.source_type}"
+            for packet in result.evidence or []
+        ]
+        if not citations:
+            return content
+        return f"{content}\n可引用证据: {', '.join(citations)}"
+
+    def _record_gate(self, decision: CriticDecision) -> None:
+        status = {
+            "finalize": "ok",
+            "retrieve_more": "skipped",
+            "safe_fallback": "failed",
+            "human_review": "rejected",
+        }[decision.action]
+        self.tracer.record(
+            node="evidence_critic",
+            status=status,
+            event_code=f"GATE_{decision.action.upper()}",
+        )
+
+    @staticmethod
+    def _fallback_message(decision: CriticDecision) -> str:
+        if decision.reason_code == "sql_policy_rejected":
+            return SQL_POLICY_REJECTED_MESSAGE
+        return INSUFFICIENT_EVIDENCE_MESSAGE
+
+    @staticmethod
+    def _human_review_message(decision: CriticDecision) -> str:
+        if decision.reason_code == "role_access_denied":
+            return ROLE_ACCESS_DENIED_MESSAGE
+        return HUMAN_REVIEW_MESSAGE
 
     async def _decide(self, messages: list) -> dict | None:
         """调用 LLM 生成下一步 action，解析为 dict；解析失败返回 None。"""
@@ -271,12 +566,23 @@ class ReActToolRunner:
             return None
 
     def _finish(
-        self, answer: str, steps: int, stop_reason: str, tool_calls: list[str],
+        self,
+        answer: str,
+        steps: int,
+        stop_reason: str,
+        tool_calls: list[str],
+        *,
+        evidence: list[EvidencePacket] | None = None,
+        tool_attempts: list[ToolAttempt] | None = None,
+        gate_action: str | None = None,
     ) -> ReActResult:
         return ReActResult(
             answer=answer,
             steps=steps,
             stop_reason=stop_reason,
             trace_id=self.tracer.trace_id,
-            tool_calls=tool_calls,
+            tool_calls=list(tool_calls),
+            evidence=None if evidence is None else list(evidence),
+            tool_attempts=tuple(tool_attempts or []),
+            gate_action=gate_action,
         )

@@ -52,12 +52,12 @@ def _tool_call(tool_name: str, question: str = "q") -> str:
     }, ensure_ascii=False)
 
 
-def _final(answer: str = "最终回答") -> str:
+def _final(answer: str = "最终回答", sources: list[str] | None = None) -> str:
     return json.dumps({
         "thought": "证据足够",
         "action": "final_answer",
         "answer": answer,
-        "sources": [],
+        "sources": sources or [],
     }, ensure_ascii=False)
 
 
@@ -110,7 +110,10 @@ async def test_tool_call_then_final(tmp_path):
         )
 
     reg = _registry_with(handler)
-    llm = FakeLLM([_tool_call("doc_rag_search"), _final("这是答案")])
+    llm = FakeLLM([
+        _tool_call("doc_rag_search"),
+        _final("这是答案", ["cit-doc-1"]),
+    ])
     runner = ReActToolRunner(llm, reg, tracer=_tracer_in(tmp_path))
 
     result = await runner.run("高血压用什么药")
@@ -145,7 +148,7 @@ async def test_unknown_tool_rejected_then_recover(tmp_path):
     llm = FakeLLM([_tool_call("nonexistent_tool"), _final("换路后的回答")])
     runner = ReActToolRunner(llm, reg, tracer=_tracer_in(tmp_path))
 
-    result = await runner.run("问题")
+    result = await runner.run("你好")
     assert result.stop_reason == "final_answer"
     # 未注册工具不计入实际调用
     assert result.tool_calls == []
@@ -165,7 +168,7 @@ async def test_duplicate_call_blocked(tmp_path):
     llm = FakeLLM([
         _tool_call("doc_rag_search", "同样的问题"),
         _tool_call("doc_rag_search", "同样的问题"),
-        _final("回答"),
+        _final("回答", ["cit-doc-1"]),
     ])
     runner = ReActToolRunner(llm, reg, tracer=_tracer_in(tmp_path))
 
@@ -215,6 +218,342 @@ async def test_nonempty_empty_evidence_is_not_counted_as_success(tmp_path):
     assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
     assert result.answer != "模型编造的答案"
     assert result.tool_calls == ["doc_rag_search"]
+
+
+@pytest.mark.asyncio
+async def test_medical_direct_final_retrieves_once_then_terminates(tmp_path):
+    calls = {"n": 0}
+
+    async def handler(_args):
+        calls["n"] += 1
+        return ToolPayload(content="无结果", evidence=[])
+
+    reg = _registry_with(handler)
+    llm = FakeLLM([
+        _final("无证据回答"),
+        _tool_call("doc_rag_search"),
+        _final("仍然无证据"),
+        _final("不应执行"),
+    ])
+    runner = ReActToolRunner(llm, reg, max_steps=4, tracer=_tracer_in(tmp_path))
+
+    result = await runner.run("糖尿病是什么？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert calls["n"] == 1
+    assert llm.calls == 3
+    gate_codes = [
+        event.event_code
+        for event in runner.tracer.events
+        if event.node == "evidence_critic"
+    ]
+    assert gate_codes == ["GATE_RETRIEVE_MORE", "GATE_SAFE_FALLBACK"]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_and_unknown_sources_fail_closed(tmp_path):
+    async def handler(_args):
+        return ToolPayload(content="结果", evidence=[_raw_evidence("结果")])
+
+    for sources in (["cit-doc-1", "cit-doc-1"], ["cit-unknown"]):
+        runner = ReActToolRunner(
+            FakeLLM([
+                _tool_call("doc_rag_search"),
+                _final("候选回答", sources),
+            ]),
+            _registry_with(handler),
+            max_steps=2,
+            tracer=_tracer_in(tmp_path),
+        )
+        result = await runner.run("糖尿病是什么？")
+        assert result.stop_reason == "insufficient_evidence"
+        assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_runner_transports_evidence_state_and_safe_attempts(tmp_path):
+    async def handler(_args):
+        return ToolPayload(content="结果", evidence=[_raw_evidence("结果")])
+
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final("回答", ["cit-doc-1"]),
+        ]),
+        _registry_with(handler),
+        tracer=_tracer_in(tmp_path),
+    )
+    result = await runner.run("糖尿病是什么？")
+
+    assert result.evidence is not None
+    assert [packet.citation_id for packet in result.evidence] == ["cit-doc-1"]
+    assert len(result.tool_attempts) == 1
+    attempt = result.tool_attempts[0]
+    assert attempt.status == "evidence"
+    assert attempt.permission == "read"
+    assert "结果" not in repr(result)
+    assert "原始证据" not in repr(result)
+
+
+@pytest.mark.asyncio
+async def test_runner_trace_and_repr_do_not_leak_candidate_or_evidence(tmp_path):
+    question_canary = "PRIVATE_QUESTION_CANARY"
+    answer_canary = "PRIVATE_ANSWER_CANARY"
+    evidence_canary = "PRIVATE_EVIDENCE_CANARY"
+    citation_canary = "cit-private-canary"
+
+    async def handler(_args):
+        packet = EvidencePacket(
+            evidence_id="ev-private-canary",
+            source_id="src-private-canary",
+            citation_id=citation_canary,
+            tool_name="doc_rag_search",
+            source_type="document",
+            source_label="PRIVATE_SOURCE_LABEL_CANARY",
+            content=evidence_canary,
+            access_context=EvidenceAccessContext(
+                request_role="patient",
+                tool_permission="read",
+                allowed_roles=None,
+            ),
+        )
+        return ToolPayload(content=evidence_canary, evidence=[packet])
+
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final(answer_canary, [citation_canary]),
+        ]),
+        _registry_with(handler),
+        tracer=_tracer_in(tmp_path),
+    )
+    result = await runner.run(question_canary)
+    serialized_trace = json.dumps(
+        [event.to_dict() for event in runner.tracer.events],
+        ensure_ascii=False,
+    )
+    result_repr = repr(result)
+
+    assert result.stop_reason == "final_answer"
+    for canary in (
+        question_canary,
+        answer_canary,
+        evidence_canary,
+        citation_canary,
+        "PRIVATE_SOURCE_LABEL_CANARY",
+    ):
+        assert canary not in serialized_trace
+        assert canary not in result_repr
+
+
+@pytest.mark.asyncio
+async def test_registry_fallback_records_both_real_dispatch_attempts(tmp_path):
+    async def primary(_args):
+        raise RuntimeError("primary failed")
+
+    async def fallback(_args):
+        packet = EvidencePacket(
+            evidence_id="ev-graph-1",
+            source_id="graph-1",
+            citation_id="cit-graph-1",
+            tool_name="graph_rag_search",
+            source_type="graph",
+            source_label="测试图谱",
+            content="图谱证据",
+            access_context=EvidenceAccessContext(
+                request_role="patient",
+                tool_permission="read",
+                allowed_roles=None,
+            ),
+        )
+        return ToolPayload(content="图谱证据", evidence=[packet])
+
+    registry = _registry_with(
+        primary,
+        fallback_tools=("graph_rag_search",),
+    )
+    registry.register(ToolSpec(
+        name="graph_rag_search",
+        description="fallback",
+        handler=fallback,
+    ))
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final("回答", ["cit-graph-1"]),
+        ]),
+        registry,
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("糖尿病是什么？")
+
+    assert result.stop_reason == "final_answer"
+    assert [attempt.tool_name for attempt in result.tool_attempts] == [
+        "doc_rag_search",
+        "graph_rag_search",
+    ]
+    assert [attempt.status for attempt in result.tool_attempts] == [
+        "failed",
+        "evidence",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_conflicting_packet_identity_is_not_silently_deduplicated(tmp_path):
+    def packet(content: str, tool_name: str) -> EvidencePacket:
+        return EvidencePacket(
+            evidence_id="ev-collision",
+            source_id=f"src-{tool_name}",
+            citation_id="cit-collision",
+            tool_name=tool_name,
+            source_type="document" if tool_name == "doc_rag_search" else "graph",
+            source_label="测试来源",
+            content=content,
+            access_context=EvidenceAccessContext(
+                request_role="patient",
+                tool_permission="read",
+                allowed_roles=None,
+            ),
+        )
+
+    async def first(_args):
+        return ToolPayload(
+            content="第一版本",
+            evidence=[packet("第一版本", "doc_rag_search")],
+        )
+
+    async def second(_args):
+        return ToolPayload(
+            content="冲突版本",
+            evidence=[packet("冲突版本", "graph_rag_search")],
+        )
+
+    registry = _registry_with(first)
+    registry.register(ToolSpec(
+        name="graph_rag_search",
+        description="graph",
+        handler=second,
+    ))
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _tool_call("graph_rag_search"),
+            _final("候选回答", ["cit-collision"]),
+        ]),
+        registry,
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("糖尿病是什么？")
+
+    assert result.stop_reason == "human_review"
+    assert result.gate_action == "human_review"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "safety_code",
+    ["SQL_POLICY_REJECTED", "HALLUCINATION_CHECK_FAILED", "JUDGE_REJECTED"],
+)
+async def test_non_bypassable_safety_rejection_terminates_immediately(
+    tmp_path, safety_code,
+):
+    dispatches = {"n": 0}
+
+    async def rejected(_args):
+        dispatches["n"] += 1
+        return ToolPayload(
+            content="不可信下游文案",
+            evidence=[],
+            safety_code=safety_code,
+        )
+
+    tool_name = (
+        "nl2sql_query" if safety_code == "SQL_POLICY_REJECTED"
+        else "doc_rag_search"
+    )
+    role = "operator" if tool_name == "nl2sql_query" else "patient"
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call(tool_name),
+            _tool_call(tool_name, "试图改写绕过"),
+            _final("不应执行"),
+        ]),
+        _registry_with(
+            rejected,
+            name=tool_name,
+            allowed_roles=("operator",) if tool_name == "nl2sql_query" else None,
+        ),
+        role=role,
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("查询统计数据")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert dispatches["n"] == 1
+    assert runner.llm.calls == 1
+    assert result.gate_action == "safe_fallback"
+
+
+@pytest.mark.asyncio
+async def test_patient_high_risk_runner_returns_human_review(tmp_path):
+    async def handler(_args):
+        return ToolPayload(content="结果", evidence=[_raw_evidence("结果")])
+
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final("个体化剂量", ["cit-doc-1"]),
+        ]),
+        _registry_with(handler),
+        role="patient",
+        tracer=_tracer_in(tmp_path),
+    )
+    result = await runner.run("我怀孕了布洛芬该吃多少？")
+    assert result.stop_reason == "human_review"
+    assert "人工" in result.answer
+
+
+def test_force_summary_interface_uses_same_gate(tmp_path):
+    runner = ReActToolRunner(
+        FakeLLM([]),
+        ToolRegistry(),
+        tracer=_tracer_in(tmp_path),
+    )
+    decision = runner.review_force_summary_candidate(
+        question="糖尿病是什么？",
+        draft_answer="总结",
+        citation_ids=[],
+        evidence=[],
+        tool_attempts=[],
+        steps_remaining=0,
+        retrieval_retry_used=True,
+    )
+    assert decision.action == "safe_fallback"
+
+
+@pytest.mark.asyncio
+async def test_max_steps_records_gate_without_extra_llm_call(tmp_path):
+    async def handler(_args):
+        return ToolPayload(content="结果", evidence=[_raw_evidence("结果")])
+
+    llm = FakeLLM([_tool_call("doc_rag_search")])
+    runner = ReActToolRunner(
+        llm,
+        _registry_with(handler),
+        max_steps=1,
+        tracer=_tracer_in(tmp_path),
+    )
+    result = await runner.run("糖尿病是什么？")
+    assert result.stop_reason == "max_steps"
+    assert llm.calls == 1
+    assert any(
+        event.event_code == "GATE_SAFE_FALLBACK"
+        for event in runner.tracer.events
+    )
 
 
 @pytest.mark.asyncio

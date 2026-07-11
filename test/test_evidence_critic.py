@@ -9,6 +9,8 @@ from src.agents.knowledge.critic_models import (
     EvidenceAccessContext,
     EvidencePacket,
 )
+from src.agents.knowledge.critic_models import CriticRequest
+from src.agents.knowledge.critic_policy import review_critic_request
 from src.agents.knowledge.evidence_critic import review_evidence
 from src.agents.knowledge.react_runner import ReActToolRunner
 from src.agents.knowledge.tool_registry import ToolRegistry
@@ -16,72 +18,27 @@ from src.agents.knowledge.tool_specs import ToolPayload, ToolSpec
 from src.infra.agent_trace import AgentTracer
 
 
-def test_critic_finalizes_with_successful_evidence():
-    decision = review_evidence(
-        tool_call_count=1,
-        successful_evidence_count=1,
-        failed_tool_count=0,
-        alternative_tools_available=True,
-        steps_remaining=2,
+def test_evidence_critic_is_only_a_compatibility_alias_to_the_gate():
+    assert review_evidence is review_critic_request
+
+
+def test_evidence_critic_accepts_only_structured_request():
+    request = CriticRequest(
+        question="你好",
+        role="patient",
+        risk="low",
+        draft_answer="你好",
+        evidence=[],
+        citation_ids=[],
+        tool_attempts=[],
+        available_tools=[],
+        steps_remaining=0,
+        retrieval_retry_used=False,
+        termination_origin="direct_final",
     )
-    assert decision.action == "finalize"
-
-
-def test_critic_requests_more_when_alternative_exists():
-    decision = review_evidence(
-        tool_call_count=1,
-        successful_evidence_count=0,
-        failed_tool_count=1,
-        alternative_tools_available=True,
-        steps_remaining=2,
-    )
-    assert decision.action == "retrieve_more"
-
-
-def test_critic_uses_safe_fallback_without_alternative():
-    decision = review_evidence(
-        tool_call_count=1,
-        successful_evidence_count=0,
-        failed_tool_count=1,
-        alternative_tools_available=False,
-        steps_remaining=2,
-    )
-    assert decision.action == "safe_fallback"
-
-
-def test_critic_distinguishes_all_empty_from_all_failed():
-    empty_decision = review_evidence(
-        tool_call_count=1,
-        successful_evidence_count=0,
-        failed_tool_count=0,
-        alternative_tools_available=False,
-        steps_remaining=2,
-        empty_tool_count=1,
-    )
-    failed_decision = review_evidence(
-        tool_call_count=1,
-        successful_evidence_count=0,
-        failed_tool_count=1,
-        alternative_tools_available=False,
-        steps_remaining=2,
-        empty_tool_count=0,
-    )
-
-    assert empty_decision.action == "safe_fallback"
-    assert empty_decision.reason == "all attempted tools returned no evidence"
-    assert failed_decision.action == "safe_fallback"
-    assert failed_decision.reason == "all attempted tools failed and no alternative remains"
-
-
-def test_critic_keeps_direct_final_backward_compatible():
-    decision = review_evidence(
-        tool_call_count=0,
-        successful_evidence_count=0,
-        failed_tool_count=0,
-        alternative_tools_available=True,
-        steps_remaining=2,
-    )
-    assert decision.action == "finalize"
+    assert review_evidence(request).action == "finalize"
+    with pytest.raises(TypeError):
+        review_evidence(tool_call_count=0)
 
 
 class ScriptedLLM:
@@ -104,9 +61,14 @@ def _tool_call(name: str) -> str:
     )
 
 
-def _final(answer: str) -> str:
+def _final(answer: str, sources: list[str] | None = None) -> str:
     return json.dumps(
-        {"thought": "回答", "action": "final_answer", "answer": answer},
+        {
+            "thought": "回答",
+            "action": "final_answer",
+            "answer": answer,
+            "sources": sources or [],
+        },
         ensure_ascii=False,
     )
 
@@ -152,7 +114,7 @@ async def test_runner_retrieves_more_then_finalizes():
             _tool_call("doc_rag_search"),
             _final("过早回答"),
             _tool_call("graph_rag_search"),
-            _final("基于证据的回答"),
+            _final("基于证据的回答", ["cit-graph-1"]),
         ]
     )
     tracer = AgentTracer(persist=False)
@@ -165,6 +127,6 @@ async def test_runner_retrieves_more_then_finalizes():
     assert result.tool_calls == ["doc_rag_search", "graph_rag_search"]
     critic_events = [event for event in tracer.events if event.node == "evidence_critic"]
     assert [event.event_code for event in critic_events] == [
-        "EVIDENCE_RETRIEVE_MORE",
-        "EVIDENCE_FINALIZE",
+        "GATE_RETRIEVE_MORE",
+        "GATE_FINALIZE",
     ]

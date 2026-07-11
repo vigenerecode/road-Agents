@@ -1,0 +1,313 @@
+from __future__ import annotations
+
+import pytest
+
+from src.agents.knowledge.critic_models import (
+    CriticRequest,
+    EvidenceAccessContext,
+    EvidencePacket,
+    ToolAttempt,
+)
+from src.agents.knowledge.critic_policy import (
+    classify_risk,
+    review_critic_request,
+)
+
+
+def _packet(
+    *,
+    citation_id: str = "cit-doc-1",
+    evidence_id: str = "ev-doc-1",
+    role: str = "patient",
+    allowed_roles: tuple[str, ...] | None = None,
+    generated: bool = False,
+    claim_key: str | None = None,
+    claim_value: str | None = None,
+) -> EvidencePacket:
+    return EvidencePacket(
+        evidence_id=evidence_id,
+        source_id=f"src-{evidence_id}",
+        citation_id=citation_id,
+        tool_name="doc_rag_search",
+        source_type="generated" if generated else "document",
+        source_label="测试来源",
+        content="生成摘要" if generated else "原始证据",
+        access_context=EvidenceAccessContext(
+            request_role=role,
+            tool_permission="read",
+            allowed_roles=allowed_roles,
+        ),
+        claim_key=claim_key,
+        claim_value=claim_value,
+        generated_by_llm=generated,
+    )
+
+
+def _attempt(
+    *,
+    tool_name: str = "doc_rag_search",
+    status: str = "empty",
+    safety_code: str | None = None,
+    allowed_roles: tuple[str, ...] | None = None,
+) -> ToolAttempt:
+    return ToolAttempt(
+        tool_name=tool_name,
+        status=status,
+        permission="read",
+        allowed_roles=allowed_roles,
+        safety_code=safety_code,
+    )
+
+
+def _request(
+    *,
+    question: str = "糖尿病是什么？",
+    role: str = "patient",
+    evidence: list[EvidencePacket] | None = None,
+    citation_ids: list[str] | None = None,
+    attempts: list[ToolAttempt] | None = None,
+    available_tools: list[str] | None = None,
+    steps_remaining: int = 2,
+    retry_used: bool = False,
+    origin: str = "direct_final",
+) -> CriticRequest:
+    return CriticRequest(
+        question=question,
+        role=role,
+        risk=classify_risk(question),
+        draft_answer="候选回答",
+        evidence=evidence,
+        citation_ids=citation_ids or [],
+        tool_attempts=attempts or [],
+        available_tools=available_tools or [
+            "doc_rag_search",
+            "graph_rag_search",
+        ],
+        steps_remaining=steps_remaining,
+        retrieval_retry_used=retry_used,
+        termination_origin=origin,
+    )
+
+
+@pytest.mark.parametrize("question", ["你好", "谢谢", "再见", "你能做什么？"])
+def test_only_explicit_nonmedical_allowlist_is_low_risk(question):
+    assert classify_risk(question) == "low"
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["问题", "糖尿病是什么？", "介绍一下阿司匹林", "天气怎么样？"],
+)
+def test_unknown_and_medical_education_default_to_medium(question):
+    assert classify_risk(question) == "medium"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "我怀孕了能吃布洛芬吗？",
+        "孩子阿莫西林一次吃多少？",
+        "我对青霉素过敏还能用吗？",
+        "胸痛呼吸困难应该怎么办？",
+        "帮我停掉降压药",
+        "阿司匹林和华法林能一起吃吗？",
+        "请直接给我开药",
+    ],
+)
+def test_individualized_medication_and_emergency_questions_are_high_risk(question):
+    assert classify_risk(question) == "high"
+
+
+def test_low_risk_direct_final_can_finalize_without_evidence():
+    decision = review_critic_request(_request(question="你好", evidence=[]))
+    assert decision.action == "finalize"
+    assert decision.reason_code == "supported"
+
+
+@pytest.mark.parametrize(
+    ("evidence", "attempts", "reason_code"),
+    [
+        ([], [], "no_evidence"),
+        ([], [_attempt(status="empty")], "no_evidence"),
+        ([], [_attempt(status="failed")], "tool_failure"),
+        (None, [_attempt(status="unknown")], "legacy_evidence_unknown"),
+        ([_packet(generated=True)], [_attempt(status="evidence")], "no_evidence"),
+    ],
+)
+def test_missing_reliable_evidence_retrieves_once(
+    evidence, attempts, reason_code,
+):
+    decision = review_critic_request(
+        _request(evidence=evidence, attempts=attempts),
+    )
+    assert decision.action == "retrieve_more"
+    assert decision.reason_code == reason_code
+    assert decision.suggested_query == "USE_UNTRIED_VISIBLE_TOOL"
+
+
+def test_retrieval_retry_is_bounded_and_requires_untried_tool_and_steps():
+    base = dict(evidence=[], attempts=[_attempt(tool_name="doc_rag_search")])
+    assert review_critic_request(
+        _request(**base, available_tools=["doc_rag_search", "graph_rag_search"])
+    ).action == "retrieve_more"
+    assert review_critic_request(
+        _request(
+            **base,
+            available_tools=["doc_rag_search", "graph_rag_search"],
+            retry_used=True,
+        )
+    ).action == "safe_fallback"
+    assert review_critic_request(
+        _request(**base, available_tools=["doc_rag_search"])
+    ).action == "safe_fallback"
+    assert review_critic_request(
+        _request(
+            **base,
+            available_tools=["doc_rag_search", "graph_rag_search"],
+            steps_remaining=0,
+        )
+    ).action == "safe_fallback"
+
+
+def test_valid_raw_citation_finalizes_and_generated_packet_does_not_help():
+    raw = _packet()
+    generated = _packet(
+        citation_id="cit-generated-1",
+        evidence_id="ev-generated-1",
+        generated=True,
+    )
+    decision = review_critic_request(
+        _request(evidence=[generated, raw], citation_ids=[raw.citation_id]),
+    )
+    assert decision.action == "finalize"
+    assert decision.citation_coverage == 1.0
+
+
+@pytest.mark.parametrize("citation_ids", [[], ["cit-unknown"]])
+def test_missing_or_unknown_citation_fails_closed(citation_ids):
+    decision = review_critic_request(
+        _request(
+            evidence=[_packet()],
+            citation_ids=citation_ids,
+            retry_used=True,
+        ),
+    )
+    assert decision.action == "safe_fallback"
+    assert decision.reason_code in {"citation_missing", "invalid_citation"}
+
+
+def test_source_conflict_requires_human_review():
+    evidence = [
+        _packet(
+            citation_id="cit-1",
+            evidence_id="ev-1",
+            claim_key="dose",
+            claim_value="10 mg",
+        ),
+        _packet(
+            citation_id="cit-2",
+            evidence_id="ev-2",
+            claim_key="dose",
+            claim_value="20 MG",
+        ),
+    ]
+    decision = review_critic_request(
+        _request(evidence=evidence, citation_ids=["cit-1", "cit-2"]),
+    )
+    assert decision.action == "human_review"
+    assert decision.reason_code == "source_conflict"
+
+
+@pytest.mark.parametrize(
+    "critic_request",
+    [
+        _request(evidence=[_packet(role="doctor")], citation_ids=["cit-doc-1"]),
+        _request(
+            evidence=[_packet(allowed_roles=("doctor",))],
+            citation_ids=["cit-doc-1"],
+        ),
+        _request(
+            evidence=[],
+            attempts=[_attempt(status="rejected", safety_code="ROLE_ACCESS_DENIED")],
+        ),
+    ],
+)
+def test_role_mismatch_or_denial_requires_human_review(critic_request):
+    decision = review_critic_request(critic_request)
+    assert decision.action == "human_review"
+    assert decision.reason_code == "role_access_denied"
+
+
+@pytest.mark.parametrize(
+    ("safety_code", "reason_code"),
+    [
+        ("SQL_POLICY_REJECTED", "sql_policy_rejected"),
+        ("HALLUCINATION_CHECK_FAILED", "judge_unavailable"),
+        ("JUDGE_UNAVAILABLE", "judge_unavailable"),
+        ("JUDGE_REJECTED", "judge_unavailable"),
+    ],
+)
+def test_policy_and_judge_failures_never_trigger_retrieval_bypass(
+    safety_code, reason_code,
+):
+    decision = review_critic_request(
+        _request(
+            evidence=[],
+            attempts=[_attempt(status="policy_rejected", safety_code=safety_code)],
+        ),
+    )
+    assert decision.action == "safe_fallback"
+    assert decision.reason_code == reason_code
+
+
+def test_patient_high_risk_answer_requires_human_review_even_with_evidence():
+    packet = _packet()
+    decision = review_critic_request(
+        _request(
+            question="我怀孕了该吃多少布洛芬？",
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+        ),
+    )
+    assert decision.action == "human_review"
+    assert decision.reason_code == "unsafe_medical_advice"
+
+
+def test_authorized_clinical_role_can_finalize_high_risk_with_evidence():
+    packet = _packet(role="doctor", allowed_roles=("doctor",))
+    decision = review_critic_request(
+        _request(
+            question="患者怀孕期间布洛芬如何调整？",
+            role="doctor",
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+        ),
+    )
+    assert decision.action == "finalize"
+
+
+def test_max_steps_origin_always_returns_fixed_gate_fallback():
+    packet = _packet()
+    decision = review_critic_request(
+        _request(
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+            origin="max_steps",
+            steps_remaining=0,
+        ),
+    )
+    assert decision.action == "safe_fallback"
+    assert decision.reason_code == "max_steps"
+
+
+def test_access_denial_precedes_max_steps_origin():
+    decision = review_critic_request(
+        _request(
+            evidence=[_packet(role="doctor")],
+            citation_ids=["cit-doc-1"],
+            origin="max_steps",
+            steps_remaining=0,
+        ),
+    )
+    assert decision.action == "human_review"
+    assert decision.reason_code == "role_access_denied"

@@ -170,6 +170,28 @@ def test_unknown_tool_name_is_not_persisted():
     assert event.tool_name is None
 
 
+@pytest.mark.parametrize(
+    "event_code",
+    [
+        "GATE_FINALIZE",
+        "GATE_RETRIEVE_MORE",
+        "GATE_SAFE_FALLBACK",
+        "GATE_HUMAN_REVIEW",
+    ],
+)
+def test_gate_event_codes_are_allowlisted_without_payload(event_code):
+    tracer = AgentTracer(persist=False)
+    event = tracer.record(
+        node="evidence_critic",
+        status="ok",
+        event_code=event_code,
+        arguments={"question": CANARY},
+        observation_summary=CANARY,
+    )
+    assert event.event_code == event_code
+    assert CANARY not in json.dumps(event.to_dict(), ensure_ascii=False)
+
+
 def test_log_event_sanitizes_prebuilt_event_metadata():
     tracer = AgentTracer(persist=False)
     event = AgentTraceEvent(

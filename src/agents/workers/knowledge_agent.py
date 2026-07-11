@@ -79,7 +79,11 @@ async def run_knowledge_react(
         event_code="REACT_MODE",
     )
     runner = ReActToolRunner(
-        llm=deps.llm, registry=registry, max_steps=max_steps, tracer=tracer,
+        llm=deps.llm,
+        registry=registry,
+        max_steps=max_steps,
+        tracer=tracer,
+        role=role,
     )
     return await runner.run(question)
 

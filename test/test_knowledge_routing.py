@@ -130,12 +130,13 @@ async def test_run_knowledge_react_records_mode_start(monkeypatch):
             captured["events"].append(kwargs)
 
     class FakeRunner:
-        def __init__(self, *, llm, registry, max_steps, tracer):
+        def __init__(self, *, llm, registry, max_steps, tracer, role):
             captured["runner"] = {
                 "llm": llm,
                 "registry": registry,
                 "max_steps": max_steps,
                 "tracer": tracer,
+                "role": role,
             }
 
         async def run(self, question):
@@ -166,6 +167,7 @@ async def test_run_knowledge_react_records_mode_start(monkeypatch):
         "event_code": "REACT_MODE",
     }
     assert captured["tracer_kwargs"] == {}
+    assert captured["runner"]["role"] == "patient"
 
 
 def _tool_runtime(context: UserContext) -> ToolRuntime:
