@@ -315,7 +315,7 @@ def _scan_sql(sql: str) -> tuple[list[_SqlToken] | None, str | None]:
             tokens.append(
                 _SqlToken(
                     "identifier",
-                    "".join(value_parts).lower(),
+                    "".join(value_parts),
                     start,
                     index,
                     depth,
@@ -474,22 +474,23 @@ def _has_disallowed_function_call(tokens: list[_SqlToken]) -> bool:
     return False
 
 
-def _has_top_level_locking_clause(tokens: list[_SqlToken]) -> bool:
+def _has_locking_clause(tokens: list[_SqlToken]) -> bool:
     for index, token in enumerate(tokens):
-        if token.depth != 0 or not _is_keyword(token, "for"):
+        if not _is_keyword(token, "for"):
             continue
-        clause_words = [
-            candidate.value
-            for candidate in tokens[index + 1:index + 4]
-            if candidate.depth == 0 and candidate.kind == "word"
-        ]
-        if clause_words[:1] in (["update"], ["share"]):
-            return True
-        if clause_words[:3] in (
-            ["no", "key", "update"],
-            ["key", "share"],
+        clause_words: list[str] = []
+        for candidate in tokens[index + 1:index + 4]:
+            if candidate.depth != token.depth or candidate.kind != "word":
+                break
+            clause_words.append(candidate.value)
+        for locking_clause in (
+            ("update",),
+            ("no", "key", "update"),
+            ("share",),
+            ("key", "share"),
         ):
-            return True
+            if tuple(clause_words[:len(locking_clause)]) == locking_clause:
+                return True
     return False
 
 
@@ -768,7 +769,7 @@ def _validate_sql(sql: str) -> tuple[bool, str]:
         return False, "只允许 SELECT 查询"
     if _has_unicode_escaped_identifier(tokens):
         return False, "不支持 Unicode 转义标识符"
-    if _has_top_level_locking_clause(tokens):
+    if _has_locking_clause(tokens):
         return False, "不允许 SELECT 行锁定子句"
     if any(
         token.kind == "word" and token.value in _FORBIDDEN_KEYWORDS

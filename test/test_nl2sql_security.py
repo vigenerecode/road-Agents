@@ -199,6 +199,54 @@ def test_rejects_side_effecting_or_unknown_function_calls(function_call):
 @pytest.mark.parametrize(
     "sql",
     [
+        'SELECT "PG_CATALOG"."lower"(\'x\')',
+        'SELECT "Pg_Catalog".count(*)',
+    ],
+)
+def test_rejects_case_distinct_quoted_pg_catalog_schema(sql):
+    ok, _ = _validate_sql(sql)
+    assert ok is False
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        'SELECT "pg_catalog"."count"(*) FROM consultations',
+        "SELECT pg_catalog.count(*) FROM consultations",
+    ],
+)
+def test_allows_exact_or_unquoted_pg_catalog_schema(sql):
+    ok, _ = _validate_sql(sql)
+    assert ok is True
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        'SELECT "Phone" FROM "patients"',
+        'SELECT "phone" FROM "Patients"',
+    ],
+)
+def test_quoted_patient_identifiers_compare_case_sensitively(sql):
+    ok, _ = _validate_sql(sql)
+    assert ok is True
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        'SELECT "phone" FROM "patients"',
+        "SELECT PhOnE FROM PaTiEnTs",
+    ],
+)
+def test_exact_quoted_and_folded_unquoted_patient_pii_still_blocked(sql):
+    ok, _ = _validate_sql(sql)
+    assert ok is False
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
         "SELECT COUNT(*) FROM consultations",
         "SELECT SUM(id), AVG(id), MIN(id), MAX(id) FROM consultations",
         "SELECT COALESCE(LOWER('A'), UPPER('b'))",
@@ -234,6 +282,36 @@ def test_allows_explicit_read_only_functions_and_sql_syntax(sql):
 def test_rejects_top_level_row_locking_clauses(sql):
     ok, _ = _validate_sql(sql)
     assert ok is False
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM "
+        "(SELECT id FROM consultations FOR UPDATE) AS locked_rows",
+        "SELECT EXISTS "
+        "(SELECT 1 FROM consultations FOR NO KEY UPDATE)",
+        "SELECT * FROM (SELECT * FROM "
+        "(SELECT id FROM consultations FOR SHARE) AS shared_rows) AS nested",
+        "SELECT EXISTS "
+        "(SELECT 1 FROM consultations FOR KEY SHARE)",
+    ],
+)
+def test_rejects_nested_row_locking_clauses_at_any_depth(sql):
+    ok, _ = _validate_sql(sql)
+    assert ok is False
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 'FOR UPDATE / FOR SHARE' AS note FROM consultations",
+        "SELECT SUBSTRING('abcdef' FROM 2 FOR 3)",
+    ],
+)
+def test_non_structural_or_non_locking_for_text_is_allowed(sql):
+    ok, _ = _validate_sql(sql)
+    assert ok is True
 
 
 @pytest.mark.parametrize("limit", [1, 100])
