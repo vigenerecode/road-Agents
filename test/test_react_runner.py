@@ -43,6 +43,21 @@ class FakeLLM:
         return AIMessage(content=content)
 
 
+class ScriptedExceptionLLM:
+    """按脚本返回模型消息或抛出异常，用于验证顶层兜底状态。"""
+
+    def __init__(self, scripted: list[str | Exception]):
+        self._scripted = list(scripted)
+        self.calls = 0
+
+    async def ainvoke(self, messages):
+        self.calls += 1
+        item = self._scripted.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return AIMessage(content=item)
+
+
 def _tool_call(tool_name: str, question: str = "q") -> str:
     return json.dumps({
         "thought": "需要查这个工具",
@@ -145,7 +160,7 @@ async def test_unknown_tool_rejected_then_recover(tmp_path):
         return "ok"
 
     reg = _registry_with(handler)
-    llm = FakeLLM([_tool_call("nonexistent_tool"), _final("换路后的回答")])
+    llm = FakeLLM([_tool_call("nonexistent_tool"), _final("你好")])
     runner = ReActToolRunner(llm, reg, tracer=_tracer_in(tmp_path))
 
     result = await runner.run("你好")
@@ -453,6 +468,102 @@ async def test_conflicting_packet_identity_is_not_silently_deduplicated(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_same_canonical_packet_with_different_tool_and_score_is_deduplicated(
+    tmp_path,
+):
+    first_packet = _raw_evidence("同一份证据")
+    second_packet = first_packet.model_copy(
+        update={"tool_name": "graph_rag_search", "score": 0.87},
+    )
+
+    async def first(_args):
+        return ToolPayload(content="第一次", evidence=[first_packet])
+
+    async def second(_args):
+        return ToolPayload(content="第二次", evidence=[second_packet])
+
+    registry = _registry_with(first)
+    registry.register(ToolSpec(
+        name="graph_rag_search",
+        description="graph",
+        handler=second,
+    ))
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _tool_call("graph_rag_search"),
+            _final("候选回答", ["cit-doc-1"]),
+        ]),
+        registry,
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("糖尿病是什么？")
+
+    assert result.stop_reason == "final_answer"
+    assert result.evidence == [first_packet]
+    assert all(
+        attempt.safety_code != "EVIDENCE_ID_CONFLICT"
+        for attempt in result.tool_attempts
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "substance_update",
+    [
+        {"content": "实质不同的内容"},
+        {"source_type": "graph"},
+        {"source_label": "实质不同的来源标签"},
+        {"metadata": {"section": "different"}},
+        {"claim_key": "dose", "claim_value": "20 mg"},
+        {
+            "access_context": EvidenceAccessContext(
+                request_role="patient",
+                tool_permission="read",
+                allowed_roles=("patient",),
+            ),
+        },
+    ],
+)
+async def test_same_ids_with_different_canonical_substance_require_review(
+    tmp_path, substance_update,
+):
+    first_packet = _raw_evidence("同一份证据")
+    second_packet = first_packet.model_copy(
+        update={"tool_name": "graph_rag_search", **substance_update},
+    )
+
+    async def first(_args):
+        return ToolPayload(content="第一次", evidence=[first_packet])
+
+    async def second(_args):
+        return ToolPayload(content="第二次", evidence=[second_packet])
+
+    registry = _registry_with(first)
+    registry.register(ToolSpec(
+        name="graph_rag_search",
+        description="graph",
+        handler=second,
+    ))
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _tool_call("graph_rag_search"),
+            _final("候选回答", ["cit-doc-1"]),
+        ]),
+        registry,
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("糖尿病是什么？")
+
+    assert result.stop_reason == "human_review"
+    assert result.gate_action == "human_review"
+    assert result.tool_attempts[-1].safety_code == "EVIDENCE_ID_CONFLICT"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "safety_code",
     [
@@ -680,6 +791,134 @@ async def test_parse_error_terminates(tmp_path):
 
     result = await runner.run("问题")
     assert result.stop_reason == "parse_error"
+    assert result.evidence == []
+    assert result.tool_attempts == ()
+
+
+@pytest.mark.asyncio
+async def test_bad_action_without_dispatch_returns_explicit_empty_evidence(tmp_path):
+    runner = ReActToolRunner(
+        FakeLLM([json.dumps({"action": "not_supported"})]),
+        ToolRegistry(),
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("问题")
+
+    assert result.stop_reason == "bad_action"
+    assert result.evidence == []
+    assert result.tool_attempts == ()
+
+
+@pytest.mark.asyncio
+async def test_top_level_exception_without_dispatch_returns_explicit_empty_evidence(
+    tmp_path,
+):
+    runner = ReActToolRunner(
+        ScriptedExceptionLLM([RuntimeError("private model failure")]),
+        ToolRegistry(),
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("问题")
+
+    assert result.stop_reason == "error"
+    assert result.evidence == []
+    assert result.tool_attempts == ()
+
+
+@pytest.mark.asyncio
+async def test_parse_error_after_dispatch_preserves_packets_and_full_attempt_chain(
+    tmp_path,
+):
+    async def primary(_args):
+        raise RuntimeError("private primary failure")
+
+    async def fallback(_args):
+        return ToolPayload(content="结果", evidence=[_raw_evidence("结果")])
+
+    registry = _registry_with(
+        primary,
+        fallback_tools=("graph_rag_search",),
+    )
+    registry.register(ToolSpec(
+        name="graph_rag_search",
+        description="fallback",
+        handler=fallback,
+    ))
+    runner = ReActToolRunner(
+        FakeLLM([_tool_call("doc_rag_search"), "not json"]),
+        registry,
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("问题")
+
+    assert result.stop_reason == "parse_error"
+    assert result.evidence is not None
+    assert [packet.citation_id for packet in result.evidence] == ["cit-doc-1"]
+    assert [attempt.tool_name for attempt in result.tool_attempts] == [
+        "doc_rag_search",
+        "graph_rag_search",
+    ]
+    assert [attempt.status for attempt in result.tool_attempts] == [
+        "failed",
+        "evidence",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bad_action_after_legacy_dispatch_preserves_unknown_evidence_state(
+    tmp_path,
+):
+    async def legacy(_args):
+        return "legacy result"
+
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            json.dumps({"action": "not_supported"}),
+        ]),
+        _registry_with(legacy),
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("问题")
+
+    assert result.stop_reason == "bad_action"
+    assert result.evidence is None
+    assert len(result.tool_attempts) == 1
+    assert result.tool_attempts[0].status == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_top_level_exception_after_empty_dispatch_preserves_state_per_run(
+    tmp_path,
+):
+    async def empty(_args):
+        return ToolPayload(content="无结果", evidence=[])
+
+    llm = ScriptedExceptionLLM([
+        _tool_call("doc_rag_search"),
+        RuntimeError("private second-step failure"),
+        RuntimeError("private next-run failure"),
+    ])
+    runner = ReActToolRunner(
+        llm,
+        _registry_with(empty),
+        tracer=_tracer_in(tmp_path),
+    )
+
+    first = await runner.run("第一个问题")
+    second = await runner.run("第二个问题")
+
+    assert first.stop_reason == "error"
+    assert first.evidence == []
+    assert len(first.tool_attempts) == 1
+    assert first.tool_attempts[0].status == "empty"
+    assert second.stop_reason == "error"
+    assert second.evidence == []
+    assert second.tool_attempts == ()
 
 
 @pytest.mark.asyncio

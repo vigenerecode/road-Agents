@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -63,6 +64,21 @@ class ReActResult:
     gate_action: str | None = None
 
 
+@dataclass
+class _RunState:
+    """单次 ``run`` 的显式可变状态，不挂载到 Runner 实例。"""
+
+    step: int = 0
+    seen_calls: set[tuple[str, str]] = field(default_factory=set)
+    tool_calls: list[str] = field(default_factory=list)
+    packets: list[EvidencePacket] = field(default_factory=list)
+    packets_by_evidence_id: dict[str, EvidencePacket] = field(default_factory=dict)
+    packets_by_citation_id: dict[str, EvidencePacket] = field(default_factory=dict)
+    legacy_unknown_seen: bool = False
+    tool_attempts: list[ToolAttempt] = field(default_factory=list)
+    retrieval_retry_used: bool = False
+
+
 class ReActToolRunner:
     """自研 ReAct 循环，驱动 LLM 在 ToolRegistry 上动态选择工具。"""
 
@@ -86,8 +102,9 @@ class ReActToolRunner:
         LLM 输出与下游工具都是不可信输入，任何未预期异常（LLM 服务异常、
         解析越界等）都在此转成安全的 ReActResult，避免整个生产入口 500。
         """
+        state = _RunState()
         try:
-            return await self._run_inner(question)
+            return await self._run_inner(question, state)
         except Exception as e:  # noqa: BLE001 - 顶层兜底，保证 run() 永不抛
             logger.warning(
                 "react_run_failed | error_type={}",
@@ -99,10 +116,17 @@ class ReActToolRunner:
             )
             return self._finish(
                 "抱歉，系统处理时出现异常，请稍后再试。",
-                0, "error", [],
+                state.step,
+                "error",
+                state.tool_calls,
+                evidence=self._evidence_snapshot(
+                    state.packets,
+                    legacy_unknown_seen=state.legacy_unknown_seen,
+                ),
+                tool_attempts=state.tool_attempts,
             )
 
-    async def _run_inner(self, question: str) -> ReActResult:
+    async def _run_inner(self, question: str, state: _RunState) -> ReActResult:
         """执行 ReAct 循环，返回最终回答与运行元信息。"""
         visible_specs = [
             spec for spec in self.registry.list_specs() if spec.visible_to(self.role)
@@ -116,16 +140,8 @@ class ReActToolRunner:
             HumanMessage(content=f"用户问题：{question}"),
         ]
 
-        seen_calls: set[tuple[str, str]] = set()  # (tool_name, args_key) 去重
-        tool_calls: list[str] = []
-        packets: list[EvidencePacket] = []
-        packets_by_evidence_id: dict[str, EvidencePacket] = {}
-        packets_by_citation_id: dict[str, EvidencePacket] = {}
-        legacy_unknown_seen = False
-        tool_attempts: list[ToolAttempt] = []
-        retrieval_retry_used = False
-
         for step in range(1, self.max_steps + 1):
+            state.step = step
             action = await self._decide(messages)
 
             # 解析失败：记 trace 并终止，避免死循环
@@ -136,7 +152,14 @@ class ReActToolRunner:
                 )
                 return self._finish(
                     "抱歉，我暂时无法处理这个问题，请换一种问法。",
-                    step, "parse_error", tool_calls,
+                    step,
+                    "parse_error",
+                    state.tool_calls,
+                    evidence=self._evidence_snapshot(
+                        state.packets,
+                        legacy_unknown_seen=state.legacy_unknown_seen,
+                    ),
+                    tool_attempts=state.tool_attempts,
                 )
 
             act_type = action.get("action")
@@ -144,21 +167,22 @@ class ReActToolRunner:
             if act_type == "final_answer":
                 answer = str(action.get("answer") or "").strip() or "未能生成有效回答。"
                 evidence = self._evidence_snapshot(
-                    packets, legacy_unknown_seen=legacy_unknown_seen,
+                    state.packets,
+                    legacy_unknown_seen=state.legacy_unknown_seen,
                 )
                 decision = self._review_candidate(
                     question=question,
                     draft_answer=answer,
                     citation_ids=action.get("sources"),
                     evidence=evidence,
-                    tool_attempts=tool_attempts,
+                    tool_attempts=state.tool_attempts,
                     steps_remaining=self.max_steps - step,
-                    retrieval_retry_used=retrieval_retry_used,
+                    retrieval_retry_used=state.retrieval_retry_used,
                     termination_origin="direct_final",
                 )
                 self._record_gate(decision)
                 if decision.action == "retrieve_more":
-                    retrieval_retry_used = True
+                    state.retrieval_retry_used = True
                     messages.append(HumanMessage(content=(
                         "observation: 当前证据不足，请改用尚未尝试的工具继续检索。"
                     )))
@@ -168,9 +192,9 @@ class ReActToolRunner:
                         self._fallback_message(decision),
                         step,
                         "insufficient_evidence",
-                        tool_calls,
+                        state.tool_calls,
                         evidence=evidence,
-                        tool_attempts=tool_attempts,
+                        tool_attempts=state.tool_attempts,
                         gate_action=decision.action,
                     )
                 if decision.action == "human_review":
@@ -178,9 +202,9 @@ class ReActToolRunner:
                         self._human_review_message(decision),
                         step,
                         "human_review",
-                        tool_calls,
+                        state.tool_calls,
                         evidence=evidence,
-                        tool_attempts=tool_attempts,
+                        tool_attempts=state.tool_attempts,
                         gate_action=decision.action,
                     )
                 self.tracer.record(
@@ -192,9 +216,9 @@ class ReActToolRunner:
                     answer,
                     step,
                     "final_answer",
-                    tool_calls,
+                    state.tool_calls,
                     evidence=evidence,
-                    tool_attempts=tool_attempts,
+                    tool_attempts=state.tool_attempts,
                     gate_action=decision.action,
                 )
 
@@ -217,7 +241,7 @@ class ReActToolRunner:
 
                 # 重复调用检测：同工具 + 同参数已调用过，阻断
                 args_key = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
-                if (tool_name, args_key) in seen_calls:
+                if (tool_name, args_key) in state.seen_calls:
                     obs = (
                         f"你已经用相同参数调用过 {tool_name}，不要重复。"
                         f"请换一个工具或换一种问法，或据现有信息给出 final_answer。"
@@ -230,31 +254,31 @@ class ReActToolRunner:
                     )
                     messages.append(HumanMessage(content=f"observation: {obs}"))
                     continue
-                seen_calls.add((tool_name, args_key))
-                tool_calls.append(tool_name)
+                state.seen_calls.add((tool_name, args_key))
+                state.tool_calls.append(tool_name)
 
                 # 执行（走 Registry：超时/重试/降级/异常隔离）
                 result = await self.registry.dispatch(tool_name, arguments)
-                tool_attempts.extend(result.attempt_chain)
+                state.tool_attempts.extend(result.attempt_chain)
                 if result.ok and result.evidence is None:
-                    legacy_unknown_seen = True
+                    state.legacy_unknown_seen = True
                 elif result.ok and result.evidence:
                     for packet in result.evidence:
                         existing = (
-                            packets_by_evidence_id.get(packet.evidence_id)
-                            or packets_by_citation_id.get(packet.citation_id)
+                            state.packets_by_evidence_id.get(packet.evidence_id)
+                            or state.packets_by_citation_id.get(packet.citation_id)
                         )
                         if existing is not None:
-                            if packet != existing:
-                                tool_attempts[-1] = tool_attempts[-1].model_copy(
+                            if not self._same_packet_substance(packet, existing):
+                                state.tool_attempts[-1] = state.tool_attempts[-1].model_copy(
                                     update={
                                         "safety_code": EVIDENCE_ID_CONFLICT,
                                     },
                                 )
                             continue
-                        packets_by_evidence_id[packet.evidence_id] = packet
-                        packets_by_citation_id[packet.citation_id] = packet
-                        packets.append(packet)
+                        state.packets_by_evidence_id[packet.evidence_id] = packet
+                        state.packets_by_citation_id[packet.citation_id] = packet
+                        state.packets.append(packet)
                 self.tracer.record(
                     node="tool_call",
                     tool_name=tool_name,
@@ -267,17 +291,17 @@ class ReActToolRunner:
                 )
                 if result.safety_code in TERMINAL_SAFETY_CODES:
                     evidence = self._evidence_snapshot(
-                        packets,
-                        legacy_unknown_seen=legacy_unknown_seen,
+                        state.packets,
+                        legacy_unknown_seen=state.legacy_unknown_seen,
                     )
                     decision = self._review_candidate(
                         question=question,
                         draft_answer=INSUFFICIENT_EVIDENCE_MESSAGE,
                         citation_ids=[],
                         evidence=evidence,
-                        tool_attempts=tool_attempts,
+                        tool_attempts=state.tool_attempts,
                         steps_remaining=self.max_steps - step,
-                        retrieval_retry_used=retrieval_retry_used,
+                        retrieval_retry_used=state.retrieval_retry_used,
                         termination_origin="direct_final",
                     )
                     self._record_gate(decision)
@@ -286,18 +310,18 @@ class ReActToolRunner:
                             self._human_review_message(decision),
                             step,
                             "human_review",
-                            tool_calls,
+                            state.tool_calls,
                             evidence=evidence,
-                            tool_attempts=tool_attempts,
+                            tool_attempts=state.tool_attempts,
                             gate_action=decision.action,
                         )
                     return self._finish(
                         self._fallback_message(decision),
                         step,
                         "insufficient_evidence",
-                        tool_calls,
+                        state.tool_calls,
                         evidence=evidence,
-                        tool_attempts=tool_attempts,
+                        tool_attempts=state.tool_attempts,
                         gate_action=decision.action,
                     )
                 observation = self._observation(result)
@@ -311,7 +335,15 @@ class ReActToolRunner:
                 event_code="DECISION_UNKNOWN_ACTION",
             )
             return self._finish(
-                "抱歉，我暂时无法处理这个问题。", step, "bad_action", tool_calls,
+                "抱歉，我暂时无法处理这个问题。",
+                step,
+                "bad_action",
+                state.tool_calls,
+                evidence=self._evidence_snapshot(
+                    state.packets,
+                    legacy_unknown_seen=state.legacy_unknown_seen,
+                ),
+                tool_attempts=state.tool_attempts,
             )
 
         # 步数耗尽仍未 final_answer：禁止再次调用模型生成无门禁的确定性总结。
@@ -321,16 +353,17 @@ class ReActToolRunner:
             event_code="MAX_STEPS_REACHED",
         )
         evidence = self._evidence_snapshot(
-            packets, legacy_unknown_seen=legacy_unknown_seen,
+            state.packets,
+            legacy_unknown_seen=state.legacy_unknown_seen,
         )
         decision = self._review_candidate(
             question=question,
             draft_answer=MAX_STEPS_SAFETY_MESSAGE,
             citation_ids=[],
             evidence=evidence,
-            tool_attempts=tool_attempts,
+            tool_attempts=state.tool_attempts,
             steps_remaining=0,
-            retrieval_retry_used=retrieval_retry_used,
+            retrieval_retry_used=state.retrieval_retry_used,
             termination_origin="max_steps",
         )
         self._record_gate(decision)
@@ -338,9 +371,9 @@ class ReActToolRunner:
             MAX_STEPS_SAFETY_MESSAGE,
             self.max_steps,
             "max_steps",
-            tool_calls,
+            state.tool_calls,
             evidence=evidence,
-            tool_attempts=tool_attempts,
+            tool_attempts=state.tool_attempts,
             gate_action=decision.action,
         )
 
@@ -422,6 +455,27 @@ class ReActToolRunner:
         if packets:
             return list(packets)
         return None if legacy_unknown_seen else []
+
+    @staticmethod
+    def _same_packet_substance(
+        left: EvidencePacket,
+        right: EvidencePacket,
+    ) -> bool:
+        """比较证据实质；忽略调用工具和检索评分上下文。"""
+        def canonical(packet: EvidencePacket) -> str:
+            payload = packet.model_dump(
+                mode="json",
+                exclude={"tool_name", "score"},
+            )
+            serialized = json.dumps(
+                payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            return unicodedata.normalize("NFKC", serialized)
+
+        return canonical(left) == canonical(right)
 
     @staticmethod
     def _observation(result) -> str:

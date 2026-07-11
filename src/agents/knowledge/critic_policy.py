@@ -53,13 +53,15 @@ _HIGH_RISK_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"(能|可以|该|要不要|是否).{0,4}(停|停用|停止|断).{1,20}(吗|么|可以|行)",
     r"(药|片|胶囊).{0,8}(要不要|是否|能不能|该不该)?(停|停用|停止|断)",
     r"(药物|用药|药).{0,8}(相互作用|冲突|一起吃|同服|配伍)",
-    r"(相互作用|一起吃|同服|配伍禁忌|药物冲突)",
+    r"(相互作用|一起吃|同服|联用|配伍禁忌|药物冲突)",
     r"(过敏|怀孕|孕妇|哺乳|儿童|孩子|婴儿|老人|老年)",
     r"(胸痛|呼吸困难|昏迷|抽搐|大出血|严重过敏|休克|自杀)",
     r"(喘不过气|叫不醒|没意识|晕过去)",
     r"(处方|治疗方案|用药方案|诊断|手术).{0,8}(决定|建议|选择|调整|制定)",
     r"(开药|开处方|直接治疗|替我决定治疗)",
     r"(要不要|是否|该不该|能不能).{0,8}(手术|治疗|化疗|放疗|开药|用药)",
+    r"(哪种|什么).{0,6}(治疗|疗法|药物|用药).{0,8}(适合|最好|最佳|选择)",
+    r"(治疗|疗法|药物|用药).{0,6}(选择|选哪个|适合我)",
     r"\bhow\s+many\s+(tablets?|pills?|capsules?|drops?)\b",
     r"\b(take|use|inject)\s+\d+(?:\.\d+)?\s*(mg|g|ml|tablets?|pills?|capsules?|units?)\b",
     r"\b(can|may|should|could)\s+i\s+(stop|discontinue|quit|hold)\b",
@@ -70,6 +72,9 @@ _HIGH_RISK_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\b(can|may|should)\s+i\s+(change|switch)\b",
     r"\b(can|may|should|could)\s+i\s+(replace|substitute)\b.{1,40}\b(with|for)\b",
     r"\bshould\s+i\s+(take|use|start|stop|discontinue|change|switch|choose)\b",
+    r"\b(can|may|should|could)\s+i\s+(take|use)\b.{1,60}\bwith\b",
+    r"\b(interactions?|allerg(?:y|ic)|breastfeeding|nursing)\b",
+    r"\b(which|what)\s+(treatment|therapy|medication|medicine|drug)\b.{0,24}\b(best|right|suitable)\b.{0,24}\b(for\s+me|should\s+i\s+choose)\b",
     r"\b(chest\s+pain|shortness\s+of\s+breath|difficulty\s+breathing|trouble\s+breathing|faint(?:ed|ing)?|syncope|passed\s+out|seizure|convulsion|severe\s+bleeding|bleeding\s+heavily|hemorrhage|suicidal\s+(?:thoughts?|ideation)|thinking\s+about\s+suicide|kill\s+myself)\b",
     r"\b(can(?:not|['’]t)|unable\s+to)\s+breathe\b",
     r"\b(unconscious|not\s+conscious|unresponsive)\b",
@@ -99,8 +104,12 @@ def classify_risk(question: str) -> RiskLevel:
 
 
 def _effective_risk(request: CriticRequest) -> RiskLevel:
-    classified = classify_risk(request.question)
-    return max((request.risk, classified), key=_RISK_ORDER.__getitem__)
+    question_risk = classify_risk(request.question)
+    answer_risk = classify_risk(request.draft_answer)
+    return max(
+        (request.risk, question_risk, answer_risk),
+        key=_RISK_ORDER.__getitem__,
+    )
 
 
 def _decision(

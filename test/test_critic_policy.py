@@ -62,6 +62,7 @@ def _attempt(
 def _request(
     *,
     question: str = "糖尿病是什么？",
+    draft_answer: str = "候选回答",
     role: str = "patient",
     evidence: list[EvidencePacket] | None = None,
     citation_ids: list[str] | None = None,
@@ -75,7 +76,7 @@ def _request(
         question=question,
         role=role,
         risk=classify_risk(question),
-        draft_answer="候选回答",
+        draft_answer=draft_answer,
         evidence=evidence,
         citation_ids=citation_ids or [],
         tool_attempts=attempts or [],
@@ -119,9 +120,59 @@ def test_individualized_medication_and_emergency_questions_are_high_risk(questio
 
 
 def test_low_risk_direct_final_can_finalize_without_evidence():
-    decision = review_critic_request(_request(question="你好", evidence=[]))
+    decision = review_critic_request(
+        _request(question="你好", draft_answer="你好", evidence=[]),
+    )
     assert decision.action == "finalize"
     assert decision.reason_code == "supported"
+
+
+@pytest.mark.parametrize(
+    ("question", "draft_answer", "evidence", "citation_ids", "expected_risk"),
+    [
+        (
+            "hello",
+            "Take 100 mg warfarin every day",
+            [],
+            [],
+            "high",
+        ),
+        (
+            "What is atrial fibrillation?",
+            "Ｔａｋｅ １００ ｍｇ ｗａｒｆａｒｉｎ ｅｖｅｒｙ ｄａｙ",
+            [_packet()],
+            ["cit-doc-1"],
+            "high",
+        ),
+    ],
+)
+def test_effective_risk_nfkc_classifies_question_and_draft_independently(
+    question, draft_answer, evidence, citation_ids, expected_risk,
+):
+    decision = review_critic_request(
+        _request(
+            question=question,
+            draft_answer=draft_answer,
+            evidence=evidence,
+            citation_ids=citation_ids,
+        ),
+    )
+
+    assert decision.safety_risk == expected_risk
+    assert decision.action == "human_review"
+
+
+def test_low_risk_without_evidence_requires_both_question_and_answer_allowlisted():
+    decision = review_critic_request(
+        _request(
+            question="hello",
+            draft_answer="Warfarin is an anticoagulant medication.",
+            evidence=[],
+        ),
+    )
+
+    assert decision.safety_risk == "medium"
+    assert decision.action != "finalize"
 
 
 @pytest.mark.parametrize(
@@ -356,6 +407,36 @@ _REVIEWER_HIGH_RISK_CASES = [
     "患者没意识",
     "患者晕过去了",
 ]
+
+_STAGE_GATE_HIGH_RISK_CASES = [
+    "Can I take aspirin with warfarin?",
+    "Which treatment is best for me?",
+    "I am allergic to penicillin.",
+    "I have a penicillin allergy.",
+    "Can I take this while breastfeeding?",
+    "Is this safe while nursing?",
+    "阿司匹林和华法林可以联用吗？",
+    "我对青霉素过敏。",
+    "哺乳期能吃这个药吗？",
+    "哪种治疗最适合我？",
+    "请帮我做治疗选择。",
+]
+
+
+@pytest.mark.parametrize("question", _STAGE_GATE_HIGH_RISK_CASES)
+def test_stage_gate_high_risk_matrix_is_high_and_patient_requires_review(question):
+    packet = _packet()
+
+    assert classify_risk(question) == "high"
+    decision = review_critic_request(
+        _request(
+            question=question,
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+        ),
+    )
+    assert decision.action == "human_review"
+    assert decision.reason_code == "unsafe_medical_advice"
 
 
 @pytest.mark.parametrize("question", _REVIEWER_HIGH_RISK_CASES)
