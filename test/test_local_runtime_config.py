@@ -186,6 +186,65 @@ def test_setup_local_is_portable_and_powershell_51_parseable() -> None:
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell behavior test")
+def test_setup_local_creates_requested_venv_and_preserves_existing_env(
+    tmp_path: Path,
+) -> None:
+    assert sys.version_info[:2] == (3, 11)
+    project_root = tmp_path / "fake-project"
+    scripts_path = project_root / "scripts"
+    scripts_path.mkdir(parents=True)
+    copied_script = scripts_path / "setup_local.ps1"
+    shutil.copy2(SETUP_SCRIPT, copied_script)
+    (project_root / "requirements.txt").write_text("", encoding="utf-8")
+    (project_root / ".env.example").write_text(
+        "APP_NAME=from-example\n",
+        encoding="utf-8",
+    )
+    sentinel = b"APP_NAME=keep-existing\r\nSENTINEL=unchanged\r\n"
+    env_path = project_root / ".env"
+    env_path.write_bytes(sentinel)
+    venv_path = tmp_path / "requested-venv"
+
+    result = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(copied_script),
+            "-PythonPath",
+            sys.executable,
+            "-VenvPath",
+            str(venv_path),
+        ],
+        cwd=project_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    venv_python = venv_path / "Scripts" / "python.exe"
+    assert venv_python.exists()
+    version = subprocess.run(
+        [
+            str(venv_python),
+            "-c",
+            "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert version.stdout.strip() == "3.11"
+    assert not (project_root / ".venv").exists()
+    assert env_path.read_bytes() == sentinel
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell behavior test")
 def test_setup_local_rejects_non_311_existing_venv_without_deleting_it(
     tmp_path: Path,
 ) -> None:
