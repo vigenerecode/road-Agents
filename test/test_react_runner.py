@@ -165,8 +165,8 @@ async def test_parse_error_terminates(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_tool_failure_observation_then_recover(tmp_path):
-    """工具执行抛异常 → 被隔离为失败 observation → 模型据此给出回答。"""
+async def test_tool_failure_without_alternative_uses_safe_fallback(tmp_path):
+    """唯一工具失败后没有证据，Evidence Critic 应安全降级。"""
     async def handler(args):
         raise RuntimeError("下游服务错误")
 
@@ -175,6 +175,7 @@ async def test_tool_failure_observation_then_recover(tmp_path):
     runner = ReActToolRunner(llm, reg, tracer=_tracer_in(tmp_path))
 
     result = await runner.run("问题")
-    assert result.stop_reason == "final_answer"
+    assert result.stop_reason == "insufficient_evidence"
+    assert "足够证据" in result.answer
     # 工具虽失败，但调用记录仍在（用于评估工具选择）
     assert result.tool_calls == ["doc_rag_search"]

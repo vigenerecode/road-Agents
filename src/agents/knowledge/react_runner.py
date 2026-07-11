@@ -21,6 +21,7 @@ from loguru import logger
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from src.agents.knowledge.evidence_critic import review_evidence
 from src.agents.knowledge.react_prompts import REACT_SYSTEM_PROMPT, build_tools_desc
 from src.agents.knowledge.tool_registry import ToolRegistry
 from src.infra.agent_trace import AgentTracer
@@ -87,6 +88,8 @@ class ReActToolRunner:
 
         seen_calls: set[tuple[str, str]] = set()  # (tool_name, args_key) 去重
         tool_calls: list[str] = []
+        successful_evidence_count = 0
+        failed_tool_count = 0
 
         for step in range(1, self.max_steps + 1):
             action = await self._decide(messages)
@@ -108,6 +111,40 @@ class ReActToolRunner:
             # 最终回答
             if act_type == "final_answer":
                 answer = str(action.get("answer") or "").strip() or "未能生成有效回答。"
+                available_tool_count = len(self.registry.list_specs())
+                decision = review_evidence(
+                    tool_call_count=len(tool_calls),
+                    successful_evidence_count=successful_evidence_count,
+                    failed_tool_count=failed_tool_count,
+                    alternative_tools_available=(
+                        len(set(tool_calls)) < available_tool_count
+                    ),
+                    steps_remaining=self.max_steps - step,
+                )
+                critic_status = {
+                    "finalize": "ok",
+                    "retrieve_more": "skipped",
+                    "safe_fallback": "failed",
+                }[decision.action]
+                self.tracer.record(
+                    node="evidence_critic",
+                    status=critic_status,
+                    observation_summary=(
+                        f"action={decision.action}; {decision.reason}"
+                    ),
+                )
+                if decision.action == "retrieve_more":
+                    messages.append(HumanMessage(content=(
+                        "observation: 当前证据不足，请改用尚未尝试的工具继续检索。"
+                    )))
+                    continue
+                if decision.action == "safe_fallback":
+                    return self._finish(
+                        "当前工具未能提供足够证据，暂时无法给出可靠回答。",
+                        step,
+                        "insufficient_evidence",
+                        tool_calls,
+                    )
                 self.tracer.record(node="final_answer", thought=thought, status="ok")
                 return self._finish(answer, step, "final_answer", tool_calls)
 
@@ -144,6 +181,10 @@ class ReActToolRunner:
 
                 # 执行（走 Registry：超时/重试/降级/异常隔离）
                 result = await self.registry.dispatch(tool_name, arguments)
+                if result.ok and str(result.content or "").strip():
+                    successful_evidence_count += 1
+                else:
+                    failed_tool_count += 1
                 self.tracer.record(
                     node="tool_call", thought=thought, tool_name=tool_name,
                     arguments=arguments, result=result,
