@@ -145,6 +145,97 @@ def test_literal_limit_and_dangerous_function_text_are_not_structural():
     assert sql.endswith("LIMIT 100")
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        'SELECT * FROM U&"patients" LIMIT 100',
+        'SELECT p.U&"ph\\006fne" FROM patients p LIMIT 100',
+        'SELECT U&"pg_sl\\0065ep"(10) LIMIT 1',
+        'select * from u&"patients" limit 100',
+        'SELECT  *  FROM  U & "patients"  LIMIT 100',
+        'SELECT U&"patients" UESCAPE \'!\' LIMIT 100',
+    ],
+)
+def test_rejects_postgres_unicode_escaped_identifiers(sql):
+    ok, _ = _validate_sql(sql)
+    assert ok is False
+
+
+def test_unicode_escaped_identifier_text_inside_literal_is_not_structural():
+    ok, sql = _validate_sql(
+        'SELECT \'U&"patients" UESCAPE \'\'!\'\'\' AS note FROM consultations'
+    )
+
+    assert ok is True
+    assert sql.endswith("LIMIT 100")
+
+
+@pytest.mark.parametrize(
+    "function_call",
+    [
+        "setval('seq', 1)",
+        "nextval('seq')",
+        "pg_terminate_backend(1)",
+        "pg_cancel_backend(1)",
+        "pg_advisory_lock(1)",
+        "pg_try_advisory_lock(1)",
+        "dblink_connect('x')",
+        "dblink_disconnect('x')",
+        "dblink_exec('x', 'DELETE FROM t')",
+        "lo_open(1, 1)",
+        "set_config('x', 'y', false)",
+        "pg_sleep(1)",
+        "custom_schema.user_defined_function(1)",
+        '"custom_schema"."count"(1)',
+        '"COUNT"(1)',
+        'pg_catalog."pg_sleep"(1)',
+    ],
+)
+def test_rejects_side_effecting_or_unknown_function_calls(function_call):
+    ok, _ = _validate_sql(f"SELECT {function_call} LIMIT 1")
+    assert ok is False
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FROM consultations",
+        "SELECT SUM(id), AVG(id), MIN(id), MAX(id) FROM consultations",
+        "SELECT COALESCE(LOWER('A'), UPPER('b'))",
+        "SELECT DATE_TRUNC('day', created_at) FROM consultations",
+        "SELECT EXTRACT(YEAR FROM created_at) FROM consultations",
+        "SELECT ROUND(AVG(id), 2) FROM consultations",
+        "SELECT CAST(id AS TEXT) FROM consultations",
+        "SELECT pg_catalog.count(*) FROM consultations",
+        'SELECT "pg_catalog"."count"(*) FROM consultations',
+        "SELECT id FROM consultations WHERE id IN (SELECT id FROM consultations)",
+        "SELECT EXISTS (SELECT 1 FROM consultations)",
+        "SELECT COUNT(*) FILTER (WHERE id > 0) FROM consultations",
+        "SELECT SUM(id) OVER (ORDER BY id) FROM consultations",
+        "SELECT id = ANY(ARRAY[1, 2]) FROM consultations",
+        "SELECT id > ALL(SELECT id FROM consultations) FROM consultations",
+    ],
+)
+def test_allows_explicit_read_only_functions_and_sql_syntax(sql):
+    ok, validated = _validate_sql(sql)
+    assert ok is True
+    assert "LIMIT" in validated.upper()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT id FROM consultations FOR UPDATE",
+        "SELECT id FROM consultations FOR NO KEY UPDATE",
+        "SELECT id FROM consultations FOR SHARE",
+        "SELECT id FROM consultations FOR KEY SHARE",
+    ],
+)
+def test_rejects_top_level_row_locking_clauses(sql):
+    ok, _ = _validate_sql(sql)
+    assert ok is False
+
+
 @pytest.mark.parametrize("limit", [1, 100])
 def test_allows_supported_top_level_limit(limit):
     raw_sql = f"SELECT id FROM consultations LIMIT {limit}"

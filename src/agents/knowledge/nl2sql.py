@@ -45,18 +45,168 @@ _FORBIDDEN_KEYWORDS = {
     "update",
     "vacuum",
 }
-_DANGEROUS_FUNCTIONS = {
-    "current_setting",
-    "dblink",
-    "dblink_exec",
-    "lo_export",
-    "lo_import",
-    "pg_ls_dir",
-    "pg_read_binary_file",
-    "pg_read_file",
-    "pg_sleep",
-    "pg_stat_file",
-    "set_config",
+_READ_ONLY_FUNCTIONS = {
+    # Aggregates.
+    "array_agg",
+    "avg",
+    "bit_and",
+    "bit_or",
+    "bit_xor",
+    "bool_and",
+    "bool_or",
+    "corr",
+    "count",
+    "covar_pop",
+    "covar_samp",
+    "every",
+    "json_agg",
+    "jsonb_agg",
+    "max",
+    "min",
+    "mode",
+    "percentile_cont",
+    "percentile_disc",
+    "regr_avgx",
+    "regr_avgy",
+    "regr_count",
+    "regr_intercept",
+    "regr_r2",
+    "regr_slope",
+    "regr_sxx",
+    "regr_sxy",
+    "regr_syy",
+    "stddev",
+    "stddev_pop",
+    "stddev_samp",
+    "string_agg",
+    "sum",
+    "var_pop",
+    "var_samp",
+    "variance",
+    "xmlagg",
+    # Conditional, string, date/time, and numeric built-ins.
+    "abs",
+    "age",
+    "ascii",
+    "bit_length",
+    "btrim",
+    "cbrt",
+    "ceil",
+    "ceiling",
+    "char_length",
+    "character_length",
+    "chr",
+    "clock_timestamp",
+    "coalesce",
+    "concat",
+    "concat_ws",
+    "date_part",
+    "date_trunc",
+    "degrees",
+    "div",
+    "exp",
+    "factorial",
+    "floor",
+    "format",
+    "gcd",
+    "greatest",
+    "initcap",
+    "justify_days",
+    "justify_hours",
+    "justify_interval",
+    "lcm",
+    "left",
+    "length",
+    "ln",
+    "log",
+    "log10",
+    "lower",
+    "lpad",
+    "ltrim",
+    "make_date",
+    "make_interval",
+    "make_time",
+    "make_timestamp",
+    "make_timestamptz",
+    "md5",
+    "mod",
+    "now",
+    "nullif",
+    "octet_length",
+    "overlay",
+    "pi",
+    "position",
+    "power",
+    "radians",
+    "repeat",
+    "replace",
+    "reverse",
+    "right",
+    "round",
+    "rpad",
+    "rtrim",
+    "scale",
+    "sign",
+    "split_part",
+    "sqrt",
+    "statement_timestamp",
+    "strpos",
+    "substr",
+    "substring",
+    "timezone",
+    "to_char",
+    "to_date",
+    "to_timestamp",
+    "transaction_timestamp",
+    "translate",
+    "trim",
+    "trim_scale",
+    "trunc",
+    "upper",
+    "width_bucket",
+    # Window functions.
+    "cume_dist",
+    "dense_rank",
+    "first_value",
+    "lag",
+    "last_value",
+    "lead",
+    "nth_value",
+    "ntile",
+    "percent_rank",
+    "rank",
+    "row_number",
+}
+_SQL_PAREN_FORMS = {
+    "all",
+    "and",
+    "any",
+    "array",
+    "as",
+    "cast",
+    "distinct",
+    "except",
+    "exists",
+    "extract",
+    "filter",
+    "from",
+    "group",
+    "having",
+    "in",
+    "intersect",
+    "join",
+    "not",
+    "on",
+    "or",
+    "order",
+    "over",
+    "row",
+    "select",
+    "some",
+    "union",
+    "values",
+    "where",
+    "with",
 }
 _PATIENT_ROW_FUNCTIONS = {
     "array_agg",
@@ -272,6 +422,75 @@ def _prepare_statement(
     if not tokens:
         return None, None, "SQL 不能为空"
     return statement, tokens, None
+
+
+def _has_unicode_escaped_identifier(tokens: list[_SqlToken]) -> bool:
+    for index in range(len(tokens) - 2):
+        prefix, ampersand, identifier = tokens[index:index + 3]
+        if (
+            _is_keyword(prefix, "u")
+            and ampersand.kind == "symbol"
+            and ampersand.value == "&"
+            and identifier.kind == "identifier"
+            and prefix.depth == ampersand.depth == identifier.depth
+        ):
+            return True
+    return False
+
+
+def _has_disallowed_function_call(tokens: list[_SqlToken]) -> bool:
+    for index, token in enumerate(tokens[:-1]):
+        open_parenthesis = tokens[index + 1]
+        if (
+            not _is_name(token)
+            or open_parenthesis.kind != "symbol"
+            or open_parenthesis.value != "("
+        ):
+            continue
+        if token.kind == "word" and token.value in _SQL_PAREN_FORMS:
+            continue
+
+        schema: str | None = None
+        if (
+            index >= 2
+            and tokens[index - 1].kind == "symbol"
+            and tokens[index - 1].value == "."
+            and _is_name(tokens[index - 2])
+        ):
+            schema = tokens[index - 2].value
+            if (
+                index >= 4
+                and tokens[index - 3].kind == "symbol"
+                and tokens[index - 3].value == "."
+            ):
+                return True
+
+        if schema not in {None, "pg_catalog"}:
+            return True
+        if token.kind == "identifier" and schema is None:
+            return True
+        if token.value not in _READ_ONLY_FUNCTIONS:
+            return True
+    return False
+
+
+def _has_top_level_locking_clause(tokens: list[_SqlToken]) -> bool:
+    for index, token in enumerate(tokens):
+        if token.depth != 0 or not _is_keyword(token, "for"):
+            continue
+        clause_words = [
+            candidate.value
+            for candidate in tokens[index + 1:index + 4]
+            if candidate.depth == 0 and candidate.kind == "word"
+        ]
+        if clause_words[:1] in (["update"], ["share"]):
+            return True
+        if clause_words[:3] in (
+            ["no", "key", "update"],
+            ["key", "share"],
+        ):
+            return True
+    return False
 
 
 def _relation_after(
@@ -547,20 +766,17 @@ def _validate_sql(sql: str) -> tuple[bool, str]:
         return False, error or "SQL 结构无效"
     if not _is_keyword(tokens[0], "select"):
         return False, "只允许 SELECT 查询"
+    if _has_unicode_escaped_identifier(tokens):
+        return False, "不支持 Unicode 转义标识符"
+    if _has_top_level_locking_clause(tokens):
+        return False, "不允许 SELECT 行锁定子句"
     if any(
         token.kind == "word" and token.value in _FORBIDDEN_KEYWORDS
         for token in tokens
     ):
         return False, "查询包含禁止的操作"
-    for index, token in enumerate(tokens):
-        if not _is_name(token) or token.value not in _DANGEROUS_FUNCTIONS:
-            continue
-        if (
-            index + 1 < len(tokens)
-            and tokens[index + 1].kind == "symbol"
-            and tokens[index + 1].value == "("
-        ):
-            return False, "查询包含禁止的函数"
+    if _has_disallowed_function_call(tokens):
+        return False, "查询包含未允许的函数"
     if _touches_patient_pii_tokens(tokens):
         return False, "查询涉及患者敏感或复合行数据"
     return _validate_top_level_limit(statement, tokens)
