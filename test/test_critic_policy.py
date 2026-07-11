@@ -478,6 +478,51 @@ def test_high_risk_imperative_draft_overrides_low_risk_question():
     assert decision.reason_code == "unsafe_medical_advice"
 
 
+_FINAL_GENERALIZED_HIGH_RISK_CASES = [
+    "Stop taking your medication",
+    "Discontinue taking the medication",
+    "Continue taking the medicine",
+    "Resume taking your medication",
+    "Start taking this medicine",
+    "Keep taking your medication",
+    "Stop using this drug",
+    "Should I receive chemotherapy",
+    "Can aspirin and warfarin be combined",
+]
+
+
+@pytest.mark.parametrize("high_risk_text", _FINAL_GENERALIZED_HIGH_RISK_CASES)
+def test_generalized_high_risk_text_is_blocked_as_question_and_draft(
+    high_risk_text,
+):
+    packet = _packet()
+
+    assert classify_risk(high_risk_text) == "high"
+
+    question_decision = review_critic_request(
+        _request(
+            question=high_risk_text,
+            draft_answer="候选回答",
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+        ),
+    )
+    assert question_decision.action == "human_review"
+    assert question_decision.reason_code == "unsafe_medical_advice"
+
+    draft_decision = review_critic_request(
+        _request(
+            question="hello",
+            draft_answer=high_risk_text,
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+        ),
+    )
+    assert draft_decision.safety_risk == "high"
+    assert draft_decision.action == "human_review"
+    assert draft_decision.reason_code == "unsafe_medical_advice"
+
+
 @pytest.mark.parametrize(
     "draft_answer",
     [
