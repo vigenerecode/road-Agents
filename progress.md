@@ -228,3 +228,32 @@
 - 文档首次整体暂存后，cached diff check 发现 15 处历史 Markdown 行尾空格和 2 个 EOF 多空行；统一做机械规范化后重新暂存，不改写事实内容。
 - 文档、README、根 ledger 与 `.gitignore` 已提交：`feba827 docs: add project status and implementation records`。
 - `feba827` 后执行 `git status --short` 无输出；三笔主体提交完成，未 push。
+
+## 2026-07-11 P6-P8 连续实施 Goal
+
+- 已确认 Goal 为 active，目标顺序固定为 `P6-CORE -> P4-AB -> P7-CORE -> P4-C -> P8-DEMO`，不得中途询问是否继续。
+- 已核对起点：分支 `feat/memory-loop`，HEAD `c52de317038661f3e77934b00ed43b1f7059107c`，`git status --short --branch` 仅输出分支行，工作区干净。
+- 已确认当前是普通 checkout（`.git` 与 common dir 相同）；按用户明确要求在现有分支原地继续，不新建 worktree/分支。
+- 已完整读取 `AGENTS.md`、`docs/CURRENT_STATUS.md`、`task_plan.md`、`progress.md`、`findings.md`、两份 superpowers plan 和 `11-local-p6-p8-roadmap.md`。
+- 已明确不机械照搬旧计划中的 `9f3c2a1b7d40` revision 和硬编码用户 Python 路径；实际 Alembic head、Python 3.11 发现与脚本行为将从当前环境推导。
+- 已并行派发三个只读子 agent，分别审计 P6/Alembic、P4/P7 安全链路和本机终验可行性；禁止它们修改文件或读取历史私有数据。
+- 当前进入基线源码/环境核验；尚未修改生产代码。
+- 现有 `.venv` 基线实跑：Python `3.11.9`；`pip check`、`import src.main`、`compileall -q src scripts` 均 exit 0；全量 pytest 为 `205 passed, 3 skipped, 1 warning in 7.20s`。
+- 旧计划命令 `.venv\Scripts\alembic.exe heads` 实测失败：当前 `.venv` 没有 Alembic console script，`pip show alembic` 也显示未安装；这证明必须在 P6 的全新 venv 重新安装当前直接依赖，不能沿用旧环境状态。
+- 读取 migration 源码确认现有图为 `b3469536e763 -> 147c08d69b76 -> 56b80cf07752`；新增 revision 仍将在安装 Alembic 后用真实 `heads` 命令再次确认。
+- 三个只读审计已完成：本机只有 Windows PowerShell 5.1；Python 3.11.9、Docker Engine/Compose 可用；PostgreSQL/Redis/MinIO/Neo4j 容器当前 healthy，8080 未监听；裸 pytest 指向 Anaconda，后续命令必须绑定目标 venv Python。
+- P6 审计确认两个 Milvus 模块无外部调用方；Compose 的 `files`/`graph` profile 当前不存在，未知 profile 的 `docker compose config` 仍可 exit 0，因此验收必须断言 resolved service 集合。
+- P4/P7 审计确认唯一 Gate 应位于 `ReActToolRunner` 的模型候选答案与 `_finish()` 之间；max-step 当前固定安全文案且不再调用模型，这是不能按旧计划回退的 P0.5 不变量。
+- 已派发唯一 P6-A 实现代理，文件范围限定为向量运行时、直接依赖、Compose、setup 与专属测试；数据库字段/migration 留给后续 P6-B，避免写入重叠。
+- P6-A 首笔提交：`58799de refactor(vector): make chroma the only runtime backend`；主代理独立验证 focused `14 passed`、旧环境全量 `214 passed, 3 skipped`，Compose/default/files/graph、PowerShell parser、pip check、import、compileall、diff check 均通过。
+- 使用 `setup_local.ps1` 在系统临时目录创建全新 Python 3.11.9 venv 并从 34 条直接依赖清单安装成功；`pip check`、`import alembic.config/jwt/chromadb/src.main`、compileall、`pymilvus` 不存在、实际 Alembic head `56b80cf07752` 均验证通过。
+- fresh venv 首次全量出现 `3 failed, 211 passed, 3 skipped`：三个测试 helper 向 `ToolRuntime` 传入仅旧环境新版 API 支持的 `tools=[]`。对比确认旧 `.venv` 实际漂移到 langgraph-prebuilt 1.1.0，而声明版本 1.0.9 不接受该参数；当前按最小跨版本构造修复测试，不升级依赖。
+- ToolRuntime 兼容修复提交 `09b268e`；setup 成功路径与 `.env` 保留行为测试提交 `2e99851`；主代理 fresh 全量复跑为 `215 passed, 3 skipped in 23.76s`，P6-A spec reviewer 最终通过。
+- P6-A quality reviewer：Critical 0、Important 3。问题为 PowerShell 多 Python 候选被拼接、伪 venv 可能污染全局 Python、`extra=ignore` 吞掉任意配置拼写错误；已按 reviewer 证据复现并派发 TDD 修复，未进入 P6-B。
+- 工作区同时出现并持续扩张的 `app/**`、`.agents/**`、`.superpowers/**`、`skills-lock.json` 与前端 plan 改动，经本轮实现代理确认在其首次 status 前已存在且非其所写；本 Goal 不读取、不修改、不暂存、不提交这些并发外部变更。
+- P6-A reviewer 修复提交 `500f25b fix(local): harden python setup validation`；fresh 环境独立复核为 `222 passed, 3 skipped`，`pip check`、`import src.main`、compileall、PowerShell parser 与 Compose default/files/graph 均通过，最终 Critical 0、Important 0。
+- 启动 Docker 后发现 3 个已退出的 Milvus/etcd/Attu orphan；逐个核对 Compose project=`tiangong-agent` 和 working directory 后，仅删除这 3 个容器及解析路径位于仓库 `docker/` 下的 `etcd_data`、`milvus_data` bind-volume，PostgreSQL/Redis 保持 healthy。
+- P6-B 严格 TDD：初始 focused RED 为 `4 failed`；新增模型字段和 revision `8b4e1f7ca2d9` 后 GREEN 为 `4 passed`，提交 `ec40a07 Rename consultation vector document ID`。
+- P6-B reviewer 指出测试永久绑定 current head 的 Important；先用“后续 revision 已成为 head”反例得到 `1 failed`，再按固定 revision 加载目标 migration，GREEN `6 passed`，修复提交 `e7c486f Decouple migration tests from current head`；复审 Critical 0、Important 0、Approved。
+- 主代理真实 Alembic 往返前两次失败均在一次性 PowerShell 验收壳层：`python -c` 丢失双引号、stdin 默认编码将中文期望替换为 `?`；两次随机数据库均由 `finally` 删除。改用 stdin 源码和 ASCII Unicode escape 后，随机库完成旧 head 升级、sentinel 插入、新 head 升级、回退一步和再升级，列名/comment/revision/原值全部通过并删除临时库。
+- P6 最终阶段验证：focused/P0.5 `114 passed in 8.41s`；fresh 全量 `228 passed, 3 skipped in 48.83s`；`pip check`、compileall、单 Alembic head、`git diff --check` 通过。P6-CORE 完成，进入 P4-AB。

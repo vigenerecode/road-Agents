@@ -304,3 +304,31 @@
 - 根 `docs/` 体量约 337 KB，且包含后续 P6-P8 的权威计划输入。既然用户授权全部提交，继续忽略这些文件会降低新窗口与未来 checkout 的可恢复性，因此改为整体跟踪 docs。
 - 后端安全基线已经形成独立提交 `5a5239e`；前端原始资产形成独立提交 `c1f29bb`，两者边界清晰。
 - React/Vite 资产当前不是可构建交付物：TypeScript 类型/API 契约漂移导致 build 失败，ESLint 为 74 errors/24 warnings，npm 依赖审计报告 20 个漏洞。P6-P8 goal 必须继续排除前端集成，避免范围膨胀。
+
+## 2026-07-11 P6-P8 Goal 基线发现
+
+- 当前唯一事实源仍是 `docs/CURRENT_STATUS.md` 与当前源码/实测；两份旧 implementation plan 和 `11` 路线仅作为设计输入。
+- 已验证起点满足用户前置条件：`feat/memory-loop`、HEAD `c52de31`、干净工作区。
+- `CURRENT_STATUS` 明确 P0.5 已封住工具空证据、Judge fail-open、max-step 模型总结、Drug/framework 旁路和公开错误/trace/log 泄漏；P4-AB/P7 改造不得破坏这些已验收不变量。
+- 旧 P6 计划把 Alembic `down_revision` 和 Python 解释器写死；本轮必须读取实际 migration graph、动态发现并验证 Python 3.11。
+- P4-AB 的关键缺口不是再增加模型调用，而是先建立稳定 EvidencePacket、引用映射、角色权限上下文和唯一确定性 Gate，再让 P4-C Critic 仅提供有界结构化路由建议。
+- P8 fixture 不能复制预填 observation 冒充执行；scripted model/tool 仍必须走生产 `ReActToolRunner`、Gate、Critic 路由、trace 与 Benchmark/report。
+- `requirements.txt` 当前是约 200 行环境冻结清单而非直接依赖清单；其中仍有 `pymilvus==2.6.10`，而源码的实际顶层依赖集合明显更小。P6 应保留现有兼容版本、删除未直接使用的冻结噪声，并用全新 Python 3.11 venv 证明传递依赖完整。
+- 现有 `.venv` 虽能通过 205 项测试，但没有安装 Alembic；因此它不能证明 `requirements.txt` 的干净可重建性，也不能执行 migration 验收。
+- Alembic 源码链当前末端是 `56b80cf07752`，旧计划硬编码该值目前恰好与源码一致，但本轮仍必须由安装后的 `alembic heads` 实测确认后再生成新 revision。
+- 当前 Milvus 运行时残留集中在 `requirements.txt`、`.env.example`、`src/core/config.py`、两个 `src/infra/milvus_*` 模块、Compose 的 etcd/Milvus/Attu 及少量生产注释；历史初始 migration 中的 `milvus_doc_id` 必须保留以支持可逆 rename。
+- 当前 Compose 对未知 `files`/`graph` profile 不报错；验证不能只看 exit code，必须检查默认服务恰为 PostgreSQL/Redis、profile 分别只增加 MinIO/Neo4j。
+- 本机已有 PostgreSQL/Redis healthy，可用于 P6 的唯一临时数据库迁移往返；必须创建随机库名并在 finally 中只删除该库，严禁指向默认 `medical_db`。
+- 当前 max-step 已是固定安全响应且不额外调用 LLM；P4-AB 的 `force_summary` 验收应证明所有类似候选路径走同一 Gate，而不是恢复旧的自由总结实现。
+- SQL validator 只做字符串级检查，审计复现可放行整行/JSON PII 导出、超大 LIMIT、`unlimited` 误判和 `current_setting(...)`；这些必须在 P4-AB 先写 RED 后修复。
+- P6 clean install 证明短直接依赖清单可解析并在 Windows/Python 3.11 找到所有 wheels；传递依赖会由 pip 解析，不能再用旧 `.venv` 的已安装集合代替可重建性证据。
+- 旧 `.venv` 的 LangChain/LangGraph 已漂移到 `langchain 1.3.12`、`langchain-core 1.4.9`、`langgraph 1.2.8`、`langgraph-prebuilt 1.1.0`，高于 requirements 中的声明版本；旧环境测试全绿因此掩盖了测试 helper 对新版 `ToolRuntime.tools` 参数的耦合。
+- 保持“不借机升级”的正确处理是让测试使用 1.0.9 与 1.1.0 都支持的最小 ToolRuntime 构造，而不是把五个直接依赖整体抬升到旧环境的偶然版本。
+- PowerShell 5.1 的 `Get-Command python -CommandType Application` 在本机返回 3 项；直接读取 `.Source` 并绑定为字符串会拼接为无效路径。显式命令名必须取解析顺序首项，自动发现必须逐候选验证。
+- 只验证 `Scripts/python.exe` 的版本不足以证明目录是 venv；必须校验 `pyvenv.cfg`、`sys.prefix != sys.base_prefix` 且 `sys.prefix` 对应目标目录，否则 `pip install` 可能污染全局 Python。
+- 为兼容旧 `.env` 而设置全局 `extra=ignore` 会掩盖 `DB_PASSWROD` 等关键拼写错误；兼容范围必须只限 dotenv 中三个已删除 Milvus 键，其他未知配置继续 fail-fast。
+- P6 完成后运行时源码、直接依赖和 Compose 已无 Milvus backend/client/service；允许保留的 Milvus 名称仅限历史初始 migration、可逆 downgrade/迁移测试以及明确标记的历史文档，不应做破坏性全仓替换。
+- PostgreSQL 对 `op.alter_column(..., comment=..., new_column_name=...)` 生成先 COMMENT 后 RENAME 的事务 DDL；随机数据库 sentinel 实测证明 upgrade/downgrade/re-upgrade 均保留同一列数据和精确 comment。
+- 迁移测试不能通过 `get_heads()[0]` 查找某个历史目标 revision，否则下一次合法 migration 会让测试加载错误 module；应按固定 revision ID 验证该 migration 自身，同时把“全图仅一个 head”作为独立不变量。
+- Windows PowerShell 5.1 调用 `python -c $code` 会丢失嵌入双引号，文本管道还可能用默认编码把非 ASCII 源码降级为 `?`；复杂一次性 Python 验收应经 stdin 传入纯 ASCII 源码，并用 `\uXXXX` 表达 Unicode 期望。
+- P6 task review 暴露的缺陷均位于 setup 防污染和测试未来可维护性；最终 P6-A/P6-B reviewer 均为 Critical 0、Important 0。P7 尚未实现 minimal/standard 和 health timeout，不能因 P6 Compose/setup 通过而提前宣称本地运行闭环完成。

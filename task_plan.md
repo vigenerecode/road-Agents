@@ -114,3 +114,24 @@
 | 4. 两模式权限一致 | complete | patient 在 framework/react 均看不到 SQL/处方 |
 | 5. API 集成测试 | complete | 非流式 chat 和 SSE 均验证默认 patient context |
 | 6. Trace 与全量回归 | complete | runner_start trace、compileall、80 passed/3 skipped、Uvicorn 烟测 |
+
+## 2026-07-11 P6-P8 连续实施 Goal
+
+> 本节仅记录执行状态；能力事实与最新实测仍以 `docs/CURRENT_STATUS.md` 为准。阶段严格按用户指定顺序推进，并在每阶段完成 focused/P0.5 验证、独立审查和本地提交后更新。
+
+| 工作项 | 状态 | 完成定义 |
+| --- | --- | --- |
+| 基线恢复 | complete | `feat/memory-loop`、HEAD `c52de31`、干净工作区；完整读取指定事实源并完成当前源码/环境审计 |
+| P6-CORE | complete | Chroma 唯一运行时向量后端、可逆数据保留迁移、依赖/Compose/setup 收敛、全新 Python 3.11 venv 验证；提交 `58799de`..`e7c486f`，review Critical/Important 0 |
+| P4-AB | in_progress | EvidencePacket 全链路与唯一确定性 Evidence/Safety Gate，覆盖全部终止/失败/权限分支 |
+| P7-CORE | pending | minimal/standard 模式、有界依赖探测、稳定 health 契约、可移植 PowerShell 生命周期与真实 smoke |
+| P4-C | pending | 独立结构化 Critic、一次补检索闭环、offline/shadow 校准与版本化指标报告 |
+| P8-DEMO | pending | 四类 deterministic 药物安全案例真实执行生产 Runner/Gate/Critic/trace/Benchmark/report |
+| 最终验收 | pending | 全新 venv、全量 pytest/compileall/pip check、迁移往返、Compose、双模式 smoke、隐私/allowlist/manifest/diff 检查与最终 reviewer |
+
+### 本 Goal 不变量
+
+- 不修改或集成 `app/`、`app.zip`；不读取、删除或重写历史私有 trace/log/data。
+- 不建设 GitHub Actions、远程 CI、P5、第二向量库、多 Judge 或无限反思。
+- 所有行为变更执行 TDD RED→GREEN；旧计划中的固定 revision、硬编码 Python 路径和过期细节必须由当前源码与实测替换。
+- 允许本地提交但不 push/PR/发布；结束时 `git status` 必须干净。
