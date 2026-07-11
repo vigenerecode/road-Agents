@@ -530,6 +530,132 @@ def test_model_construct_cannot_bypass_extra_forbid():
         )
 
 
+@pytest.mark.parametrize(
+    ("model_name", "update"),
+    [
+        (
+            "packet",
+            {"source_type": "document", "generated_by_llm": False},
+        ),
+        ("access", {"tool_permission": "admin"}),
+        ("decision", {"action": "bypass"}),
+        ("request", {"draft_answer": "   "}),
+    ],
+)
+def test_legacy_copy_update_revalidates_all_strict_models(model_name, update):
+    models = _models()
+    if model_name == "packet":
+        model = _packet(
+            source_type="generated",
+            generated_by_llm=True,
+            source_id="llm-1",
+            source_label="模型生成摘要",
+        )
+    elif model_name == "access":
+        model = models.EvidenceAccessContext(
+            request_role="doctor",
+            tool_permission="read",
+            allowed_roles=("doctor",),
+        )
+    elif model_name == "decision":
+        model = models.CriticDecision(**_decision_values())
+    else:
+        model = models.CriticRequest(**_request_values(evidence=[_packet()]))
+
+    with pytest.deprecated_call():
+        with pytest.raises(ValidationError):
+            model.copy(update=update)
+
+
+@pytest.mark.parametrize("shared_identity", ["evidence_id", "source_id", "citation_id"])
+def test_parent_request_copy_cannot_downgrade_generated_evidence_identity(
+    shared_identity,
+):
+    models = _models()
+    generated = _packet(
+        source_type="generated",
+        generated_by_llm=True,
+        source_id="llm-source-1",
+        source_label="模型生成摘要",
+    )
+    request = models.CriticRequest(
+        **_request_values(evidence=[generated])
+    )
+    raw_values = generated.model_dump(mode="python")
+    raw_values.update(
+        evidence_id="raw-ev-1",
+        source_id="raw-source-1",
+        citation_id="raw-cit-1",
+        source_type="document",
+        source_label="伪造原始文档",
+        generated_by_llm=False,
+    )
+    raw_values[shared_identity] = getattr(generated, shared_identity)
+    raw_looking = models.EvidencePacket(**raw_values)
+
+    with pytest.raises(ValidationError):
+        request.model_copy(update={"evidence": [raw_looking]})
+
+
+@pytest.mark.parametrize(
+    "copy_kwargs",
+    [
+        {"include": {"evidence_id"}},
+        {"exclude": {"content"}},
+    ],
+)
+def test_legacy_copy_include_exclude_fail_closed_when_model_is_incomplete(
+    copy_kwargs,
+):
+    packet = _packet()
+
+    with pytest.deprecated_call():
+        with pytest.raises(ValidationError):
+            packet.copy(**copy_kwargs)
+
+
+def test_legacy_copy_allows_valid_non_provenance_updates_and_normal_copies():
+    models = _models()
+    packet = _packet()
+    request = models.CriticRequest(
+        **_request_values(evidence=[packet])
+    )
+
+    with pytest.deprecated_call():
+        updated = request.copy(update={"steps_remaining": 1})
+    with pytest.deprecated_call():
+        shallow = packet.copy()
+    with pytest.deprecated_call():
+        deep = packet.copy(deep=True)
+
+    assert updated.steps_remaining == 1
+    assert updated.model_dump(mode="json")["evidence"] == request.model_dump(
+        mode="json"
+    )["evidence"]
+    assert shallow.model_dump(mode="json") == packet.model_dump(mode="json")
+    assert deep.model_dump(mode="json") == packet.model_dump(mode="json")
+
+
+def test_deprecated_construct_alias_keeps_strict_validation():
+    models = _models()
+    packet_values = _packet().model_dump(mode="python")
+
+    with pytest.deprecated_call():
+        with pytest.raises(ValidationError):
+            models.EvidencePacket.construct(
+                **{
+                    **packet_values,
+                    "source_type": "generated",
+                    "generated_by_llm": False,
+                }
+            )
+    with pytest.deprecated_call():
+        with pytest.raises(ValidationError):
+            models.CriticDecision.construct(
+                **_decision_values(action="bypass")
+            )
+
+
 @pytest.mark.parametrize("content", [{}, []])
 def test_evidence_packet_rejects_empty_structured_content(content):
     with pytest.raises(ValidationError):

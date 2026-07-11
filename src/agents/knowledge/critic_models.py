@@ -5,10 +5,11 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from math import isfinite
-from typing import Any, Literal, Self
+from typing import AbstractSet, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -20,6 +21,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.warnings import PydanticDeprecatedSince20
 
 RiskLevel = Literal["low", "medium", "high"]
 ReviewAction = Literal["finalize", "retrieve_more", "safe_fallback", "human_review"]
@@ -54,6 +56,8 @@ ToolAttemptStatus = Literal[
 EvidenceContent = str | dict[str, JsonValue] | list[JsonValue]
 EvidenceMetadata = dict[str, JsonValue]
 _MODEL_COPY_SOURCE_CONTEXT_KEY = "strict_model_copy_source"
+_EVIDENCE_IDENTITY_FIELDS = ("evidence_id", "source_id", "citation_id")
+_CopyFilter = AbstractSet[int | str] | Mapping[int | str, Any] | None
 
 
 class _StrictContract(BaseModel):
@@ -70,6 +74,35 @@ class _StrictContract(BaseModel):
 
         merged = self.model_dump(mode="python", round_trip=True)
         merged.update(update)
+        return type(self).model_validate(
+            merged,
+            context={_MODEL_COPY_SOURCE_CONTEXT_KEY: self},
+        )
+
+    def copy(
+        self,
+        *,
+        include: _CopyFilter = None,
+        exclude: _CopyFilter = None,
+        update: dict[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        warnings.warn(
+            "The `copy` method is deprecated; use `model_copy` instead.",
+            category=PydanticDeprecatedSince20,
+            stacklevel=2,
+        )
+        if include is None and exclude is None:
+            return self.model_copy(update=update, deep=deep)
+
+        merged = self.model_dump(
+            mode="python",
+            round_trip=True,
+            include=include,
+            exclude=exclude,
+        )
+        if update is not None:
+            merged.update(update)
         return type(self).model_validate(
             merged,
             context={_MODEL_COPY_SOURCE_CONTEXT_KEY: self},
@@ -310,7 +343,7 @@ class CriticRequest(_StrictContract):
         return value
 
     @model_validator(mode="after")
-    def _validate_packet_ids(self) -> "CriticRequest":
+    def _validate_packet_ids(self, info: ValidationInfo) -> "CriticRequest":
         if self.evidence is None:
             return self
 
@@ -321,6 +354,33 @@ class CriticRequest(_StrictContract):
         citation_ids = [packet.citation_id for packet in self.evidence]
         if len(citation_ids) != len(set(citation_ids)):
             raise ValueError("evidence contains duplicate citation_id values")
+
+        copy_source = (
+            info.context.get(_MODEL_COPY_SOURCE_CONTEXT_KEY)
+            if info.context is not None
+            else None
+        )
+        if isinstance(copy_source, CriticRequest) and copy_source.evidence:
+            old_generated = [
+                packet
+                for packet in copy_source.evidence
+                if packet.generated_by_llm or packet.source_type == "generated"
+            ]
+            new_raw = [
+                packet
+                for packet in self.evidence
+                if not packet.generated_by_llm and packet.source_type != "generated"
+            ]
+            for old_packet in old_generated:
+                for new_packet in new_raw:
+                    if any(
+                        getattr(old_packet, field_name)
+                        == getattr(new_packet, field_name)
+                        for field_name in _EVIDENCE_IDENTITY_FIELDS
+                    ):
+                        raise ValueError(
+                            "generated evidence identity cannot be downgraded to raw"
+                        )
         return self
 
 
