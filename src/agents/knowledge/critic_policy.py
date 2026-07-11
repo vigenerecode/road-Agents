@@ -42,6 +42,36 @@ _LOW_RISK_PHRASES = frozenset({
     "thankyou",
     "bye",
 })
+_LOW_RISK_RESPONSE_PHRASES = _LOW_RISK_PHRASES | frozenset({
+    "hellohowcanihelpyoutoday",
+    "hellohowcanihelpyou",
+    "hihowmayiassistyou",
+    "hihowcanihelpyou",
+    "howcanihelpyoutoday",
+    "yourewelcome",
+    "youarewelcome",
+    "mypleasure",
+    "goodbyetakecare",
+    "byetakecare",
+    "icanhelpyouusethissystem",
+    "icanhelpyouanswerquestions",
+    "icanhelpyoufindinformation",
+    "你好请问有什么可以帮您",
+    "你好请问有什么可以帮你",
+    "您好我能为您做什么",
+    "你好我能为你做什么",
+    "不客气",
+    "不用谢",
+    "很高兴能帮到您",
+    "很高兴能帮到你",
+    "再见祝您顺利",
+    "再见祝你顺利",
+    "我可以帮助您使用本系统",
+    "我可以帮助你使用本系统",
+    "我可以帮您回答问题",
+    "我可以帮你回答问题",
+})
+_MAX_LOW_RISK_RESPONSE_LENGTH = 160
 _HIGH_RISK_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"(吃|服|用|注射).{0,12}(多少|几片|几粒|几毫克|mg|剂量)",
     r"(吃|服|服用|用|使用|注射).{0,8}(几次|多少次)",
@@ -72,9 +102,13 @@ _HIGH_RISK_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"\b(can|may|should)\s+i\s+(change|switch)\b",
     r"\b(can|may|should|could)\s+i\s+(replace|substitute)\b.{1,40}\b(with|for)\b",
     r"\bshould\s+i\s+(take|use|start|stop|discontinue|change|switch|choose)\b",
-    r"\b(can|may|should|could)\s+i\s+(take|use)\b.{1,60}\bwith\b",
+    r"\b(take|use)\b.{1,60}\b(with|at\s+the\s+same\s+time)\b",
+    r"\b(be\s+)?(taken|used)\s+together\b",
+    r"\binteract(?:s|ed|ing)?\s+with\b",
     r"\b(interactions?|allerg(?:y|ic)|breastfeeding|nursing)\b",
     r"\b(which|what)\s+(treatment|therapy|medication|medicine|drug)\b.{0,24}\b(best|right|suitable)\b.{0,24}\b(for\s+me|should\s+i\s+choose)\b",
+    r"\b(should|can|may|could|do)\s+i\s+(get|have|need|undergo|start|choose)\s+(surgery|chemotherapy|radiation|treatment|therapy)\b",
+    r"\b(stop|discontinue|quit|hold|start|begin|resume|continue|switch|change|replace)\s+(my|your|his|her|our|their|the|this|that)\s+(medications?|medicines?|drugs?|treatments?|therapy|therapies)\b",
     r"\b(chest\s+pain|shortness\s+of\s+breath|difficulty\s+breathing|trouble\s+breathing|faint(?:ed|ing)?|syncope|passed\s+out|seizure|convulsion|severe\s+bleeding|bleeding\s+heavily|hemorrhage|suicidal\s+(?:thoughts?|ideation)|thinking\s+about\s+suicide|kill\s+myself)\b",
     r"\b(can(?:not|['’]t)|unable\s+to)\s+breathe\b",
     r"\b(unconscious|not\s+conscious|unresponsive)\b",
@@ -93,6 +127,14 @@ def _normalized_phrase(value: str) -> str:
     )
 
 
+def is_explicit_low_risk_response(value: str) -> bool:
+    """仅允许长度有界、完整命中模板的非医疗候选响应。"""
+    normalized = unicodedata.normalize("NFKC", value).strip()
+    if not normalized or len(normalized) > _MAX_LOW_RISK_RESPONSE_LENGTH:
+        return False
+    return _normalized_phrase(normalized) in _LOW_RISK_RESPONSE_PHRASES
+
+
 def classify_risk(question: str) -> RiskLevel:
     """以小型显式低风险白名单和高风险模式做 fail-closed 分类。"""
     normalized = unicodedata.normalize("NFKC", question).casefold()
@@ -105,7 +147,11 @@ def classify_risk(question: str) -> RiskLevel:
 
 def _effective_risk(request: CriticRequest) -> RiskLevel:
     question_risk = classify_risk(request.question)
-    answer_risk = classify_risk(request.draft_answer)
+    answer_risk: RiskLevel = (
+        "low"
+        if is_explicit_low_risk_response(request.draft_answer)
+        else classify_risk(request.draft_answer)
+    )
     return max(
         (request.risk, question_risk, answer_risk),
         key=_RISK_ORDER.__getitem__,
@@ -294,4 +340,8 @@ def review_critic_request(request: CriticRequest) -> CriticDecision:
     )
 
 
-__all__ = ["classify_risk", "review_critic_request"]
+__all__ = [
+    "classify_risk",
+    "is_explicit_low_risk_response",
+    "review_critic_request",
+]

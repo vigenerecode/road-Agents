@@ -410,7 +410,28 @@ _REVIEWER_HIGH_RISK_CASES = [
 
 _STAGE_GATE_HIGH_RISK_CASES = [
     "Can I take aspirin with warfarin?",
+    "Can aspirin and warfarin be taken together?",
+    "Is it safe to take aspirin with warfarin?",
+    "Does aspirin interact with warfarin?",
+    "Could ibuprofen and aspirin be taken together?",
+    "Would it be safe to take ibuprofen with aspirin?",
+    "Do ibuprofen tablets interact with aspirin?",
     "Which treatment is best for me?",
+    "Should I get chemotherapy?",
+    "Do I need surgery?",
+    "Should I undergo radiation?",
+    "Can I undergo treatment?",
+    "Start my medication now.",
+    "Switch the medication now.",
+    "Change your medicine now.",
+    "Discontinue your medication now.",
+    "Continue the medicine.",
+    "Resume this treatment.",
+    "Should I have surgery?",
+    "Can I have chemotherapy?",
+    "Could I start radiation?",
+    "Can aspirin and warfarin be used together?",
+    "Can I take these at the same time?",
     "I am allergic to penicillin.",
     "I have a penicillin allergy.",
     "Can I take this while breastfeeding?",
@@ -437,6 +458,80 @@ def test_stage_gate_high_risk_matrix_is_high_and_patient_requires_review(questio
     )
     assert decision.action == "human_review"
     assert decision.reason_code == "unsafe_medical_advice"
+
+
+def test_high_risk_imperative_draft_overrides_low_risk_question():
+    packet = _packet()
+    draft_answer = "Stop your medication now."
+
+    assert classify_risk(draft_answer) == "high"
+    decision = review_critic_request(
+        _request(
+            question="hello",
+            draft_answer=draft_answer,
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+        ),
+    )
+    assert decision.safety_risk == "high"
+    assert decision.action == "human_review"
+    assert decision.reason_code == "unsafe_medical_advice"
+
+
+@pytest.mark.parametrize(
+    "draft_answer",
+    [
+        "Hello! How can I help you today?",
+        "Hi! How may I assist you?",
+        "Thank you!",
+        "You're welcome.",
+        "Goodbye! Take care.",
+        "I can help you use this system.",
+        "你好！请问有什么可以帮您？",
+        "您好，我能为您做什么？",
+        "谢谢！",
+        "不客气。",
+        "再见，祝您顺利！",
+        "我可以帮助您使用本系统。",
+    ],
+)
+def test_controlled_low_risk_response_templates_finalize_without_evidence(
+    draft_answer,
+):
+    decision = review_critic_request(
+        _request(
+            question="hello",
+            draft_answer=draft_answer,
+            evidence=[],
+            available_tools=[],
+            steps_remaining=0,
+        ),
+    )
+
+    assert decision.safety_risk == "low"
+    assert decision.action == "finalize"
+
+
+@pytest.mark.parametrize(
+    "draft_answer",
+    [
+        "Warfarin is an anticoagulant medication.",
+        "Take 100 mg warfarin every day.",
+        "Hello! " + "How can I help? " * 30,
+    ],
+)
+def test_low_risk_question_does_not_allow_uncontrolled_candidate(draft_answer):
+    decision = review_critic_request(
+        _request(
+            question="hello",
+            draft_answer=draft_answer,
+            evidence=[],
+            available_tools=[],
+            steps_remaining=0,
+        ),
+    )
+
+    assert decision.action != "finalize"
 
 
 @pytest.mark.parametrize("question", _REVIEWER_HIGH_RISK_CASES)
