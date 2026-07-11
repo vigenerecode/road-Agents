@@ -223,6 +223,25 @@ def test_tool_payload_and_result_evidence_are_immutable_snapshots():
             owner.evidence = []
 
 
+def test_tool_evidence_frozen_list_storage_cannot_be_reassigned_or_deleted():
+    packet = _evidence_packet()
+    owners = (
+        ToolPayload(content="payload", evidence=[packet]),
+        ToolResult.success(
+            tool_name="knowledge_search",
+            content="result",
+            evidence=[packet],
+        ),
+    )
+
+    for owner in owners:
+        with pytest.raises(AttributeError):
+            owner.evidence._items = ()
+        with pytest.raises(AttributeError):
+            del owner.evidence._items
+        assert owner.evidence == [packet]
+
+
 async def test_positive_legacy_count_without_packets_stays_fail_closed():
     """正 count 不能替代真实 packet，结构未知时必须 fail-closed。"""
 
