@@ -1,4 +1,6 @@
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import sqlalchemy as sa
 from alembic.config import Config
@@ -9,6 +11,7 @@ from src.modules.medical.model import Consultation
 
 ROOT = Path(__file__).resolve().parents[1]
 PREVIOUS_HEAD = "56b80cf07752"
+MIGRATION_REVISION = "8b4e1f7ca2d9"
 NEW_COMMENT = "向量索引中的文档 ID"
 LEGACY_COMMENT = "向量化后在 Milvus 中的文档 ID"
 
@@ -19,16 +22,11 @@ def _script_directory() -> ScriptDirectory:
     return ScriptDirectory.from_config(config)
 
 
-def _new_head_revision() -> Script:
-    scripts = _script_directory()
-    heads = scripts.get_heads()
+def _migration_revision() -> Script:
+    revision = _script_directory().get_revision(MIGRATION_REVISION)
 
-    assert len(heads) == 1
-    head = scripts.get_revision(heads[0])
-    assert head is not None
-    assert head.revision != PREVIOUS_HEAD, "expected a new migration after the previous head"
-    assert head.down_revision == PREVIOUS_HEAD
-    return head
+    assert revision is not None
+    return revision
 
 
 def _capture_alter_column(monkeypatch, migration):
@@ -67,6 +65,40 @@ def _assert_alter_column_call(
     assert kwargs["existing_comment"] == existing_comment
 
 
+def test_migration_lookup_ignores_a_later_current_head(monkeypatch) -> None:
+    target_revision = SimpleNamespace(
+        revision=MIGRATION_REVISION,
+        down_revision=PREVIOUS_HEAD,
+    )
+    later_revision = SimpleNamespace(
+        revision="later_revision",
+        down_revision=MIGRATION_REVISION,
+    )
+    requested_revisions: list[str] = []
+
+    class LaterHeadScripts:
+        def get_heads(self) -> list[str]:
+            return [later_revision.revision]
+
+        def get_revision(self, revision: str):
+            requested_revisions.append(revision)
+            return {
+                MIGRATION_REVISION: target_revision,
+                later_revision.revision: later_revision,
+            }[revision]
+
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "_script_directory",
+        lambda: LaterHeadScripts(),
+    )
+
+    revision = _migration_revision()
+
+    assert requested_revisions == [MIGRATION_REVISION]
+    assert revision is target_revision
+
+
 def test_consultation_uses_backend_neutral_vector_document_id() -> None:
     columns = Consultation.__table__.columns
 
@@ -79,14 +111,18 @@ def test_consultation_uses_backend_neutral_vector_document_id() -> None:
     assert column.comment == NEW_COMMENT
 
 
-def test_vector_document_id_migration_is_the_only_head_with_actual_parent() -> None:
-    head = _new_head_revision()
+def test_vector_document_id_migration_uses_actual_parent() -> None:
+    revision = _migration_revision()
 
-    assert _script_directory().get_heads() == [head.revision]
+    assert revision.down_revision == PREVIOUS_HEAD
+
+
+def test_migration_graph_has_only_one_head() -> None:
+    assert len(_script_directory().get_heads()) == 1
 
 
 def test_vector_document_id_upgrade_renames_column_and_updates_comment(monkeypatch) -> None:
-    migration = _new_head_revision().module
+    migration = _migration_revision().module
     calls = _capture_alter_column(monkeypatch, migration)
 
     migration.upgrade()
@@ -101,7 +137,7 @@ def test_vector_document_id_upgrade_renames_column_and_updates_comment(monkeypat
 
 
 def test_vector_document_id_downgrade_restores_column_name_and_comment(monkeypatch) -> None:
-    migration = _new_head_revision().module
+    migration = _migration_revision().module
     calls = _capture_alter_column(monkeypatch, migration)
 
     migration.downgrade()
