@@ -333,10 +333,16 @@ def test_evidence_packet_and_critic_request_support_deep_model_copy():
         )
     )
 
+    packet_shallow_copy = packet.model_copy()
     packet_copy = packet.model_copy(deep=True)
+    request_shallow_copy = request.model_copy()
     request_copy = request.model_copy(deep=True)
 
+    assert type(packet_shallow_copy) is type(packet)
+    assert type(request_shallow_copy) is type(request)
+    assert packet_shallow_copy.model_dump(mode="json") == packet.model_dump(mode="json")
     assert packet_copy.model_dump(mode="json") == packet.model_dump(mode="json")
+    assert request_shallow_copy.model_dump(mode="json") == request.model_dump(mode="json")
     assert request_copy.model_dump(mode="json") == request.model_dump(mode="json")
 
 
@@ -375,6 +381,153 @@ def test_full_critic_request_json_round_trip():
     restored = models.CriticRequest.model_validate_json(request.model_dump_json())
 
     assert restored.model_dump(mode="json") == dumped
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"source_type": "document"},
+        {"generated_by_llm": False},
+        {"source_type": "document", "generated_by_llm": False},
+    ],
+)
+def test_generated_packet_update_copy_cannot_downgrade_provenance(update):
+    generated = _packet(
+        source_type="generated",
+        generated_by_llm=True,
+        source_id="llm-1",
+        source_label="模型生成摘要",
+    )
+
+    with pytest.raises(ValidationError):
+        generated.model_copy(update=update)
+
+
+@pytest.mark.parametrize(
+    ("model_name", "update"),
+    [
+        ("packet", {"unexpected_field": "bypass"}),
+        ("packet", {"evidence_id": "   "}),
+        ("packet", {"metadata": {"invalid": {"set-item"}}}),
+        ("decision", {"action": "bypass"}),
+        ("access", {"tool_permission": "admin"}),
+    ],
+)
+def test_update_copy_revalidates_extra_text_json_and_literals(model_name, update):
+    models = _models()
+    if model_name == "packet":
+        model = _packet()
+    elif model_name == "decision":
+        model = models.CriticDecision(**_decision_values())
+    else:
+        model = models.EvidenceAccessContext(
+            request_role="doctor",
+            tool_permission="read",
+            allowed_roles=("doctor",),
+        )
+
+    with pytest.raises(ValidationError):
+        model.model_copy(update=update)
+
+
+def test_update_copy_allows_a_valid_paired_provenance_change():
+    packet = _packet()
+
+    generated = packet.model_copy(
+        update={
+            "source_type": "generated",
+            "generated_by_llm": True,
+            "source_id": "llm-2",
+            "source_label": "模型生成摘要",
+        }
+    )
+
+    assert type(generated) is type(packet)
+    assert generated.source_type == "generated"
+    assert generated.generated_by_llm is True
+    assert generated.source_id == "llm-2"
+
+
+def test_critic_request_update_copy_revalidates_fields_and_model_invariants():
+    models = _models()
+    packet = _packet()
+    request = models.CriticRequest(
+        **_request_values(evidence=[packet])
+    )
+
+    with pytest.raises(ValidationError):
+        request.model_copy(update={"draft_answer": "   "})
+    with pytest.raises(ValidationError):
+        request.model_copy(update={"evidence": [packet, packet]})
+
+    updated = request.model_copy(update={"steps_remaining": 1})
+    assert type(updated) is type(request)
+    assert updated.steps_remaining == 1
+    assert updated.model_dump(mode="json")["evidence"] == request.model_dump(
+        mode="json"
+    )["evidence"]
+
+
+def test_forged_update_copy_cannot_satisfy_tool_result_has_evidence():
+    from src.agents.knowledge.tool_specs import ToolResult
+
+    generated = _packet(
+        source_type="generated",
+        generated_by_llm=True,
+        source_id="llm-1",
+        source_label="模型生成摘要",
+    )
+    original_result = ToolResult.success(
+        tool_name="knowledge_search",
+        content="模型生成摘要",
+        evidence=[generated],
+    )
+    assert original_result.has_evidence is False
+
+    with pytest.raises(ValidationError):
+        forged = generated.model_copy(
+            update={"source_type": "document", "generated_by_llm": False}
+        )
+        ToolResult.success(
+            tool_name="knowledge_search",
+            content="伪造原始证据",
+            evidence=[forged],
+        )
+
+
+def test_model_construct_cannot_bypass_generated_pairing():
+    models = _models()
+    packet_values = _packet().model_dump(mode="python")
+
+    with pytest.raises(ValidationError):
+        models.EvidencePacket.model_construct(
+            **{
+                **packet_values,
+                "source_type": "generated",
+                "generated_by_llm": False,
+            }
+        )
+
+
+def test_model_construct_cannot_bypass_literal_validation():
+    models = _models()
+
+    with pytest.raises(ValidationError):
+        models.CriticDecision.model_construct(
+            **_decision_values(action="bypass")
+        )
+
+
+def test_model_construct_cannot_bypass_extra_forbid():
+    models = _models()
+
+    with pytest.raises(ValidationError):
+        models.EvidenceAccessContext.model_construct(
+            request_role="doctor",
+            tool_permission="read",
+            allowed_roles=("doctor",),
+            unexpected_field="bypass",
+        )
 
 
 @pytest.mark.parametrize("content", [{}, []])

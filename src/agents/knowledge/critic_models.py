@@ -8,13 +8,14 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from math import isfinite
-from typing import Literal
+from typing import Any, Literal, Self
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     JsonValue,
+    ValidationInfo,
     field_serializer,
     field_validator,
     model_validator,
@@ -52,10 +53,35 @@ ToolAttemptStatus = Literal[
 ]
 EvidenceContent = str | dict[str, JsonValue] | list[JsonValue]
 EvidenceMetadata = dict[str, JsonValue]
+_MODEL_COPY_SOURCE_CONTEXT_KEY = "strict_model_copy_source"
 
 
 class _StrictContract(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        if update is None:
+            return super().model_copy(deep=deep)
+
+        merged = self.model_dump(mode="python", round_trip=True)
+        merged.update(update)
+        return type(self).model_validate(
+            merged,
+            context={_MODEL_COPY_SOURCE_CONTEXT_KEY: self},
+        )
+
+    @classmethod
+    def model_construct(
+        cls,
+        _fields_set: set[str] | None = None,
+        **values: Any,
+    ) -> Self:
+        return cls.model_validate(values)
 
 
 def _require_non_blank(value: str, field_name: str) -> str:
@@ -197,7 +223,7 @@ class EvidencePacket(_StrictContract):
         return value
 
     @model_validator(mode="after")
-    def _validate_pairing(self) -> "EvidencePacket":
+    def _validate_pairing(self, info: ValidationInfo) -> "EvidencePacket":
         generated_source = self.source_type == "generated"
         if generated_source != self.generated_by_llm:
             raise ValueError(
@@ -205,6 +231,18 @@ class EvidencePacket(_StrictContract):
             )
         if (self.claim_key is None) != (self.claim_value is None):
             raise ValueError("claim_key and claim_value must be provided together")
+
+        copy_source = (
+            info.context.get(_MODEL_COPY_SOURCE_CONTEXT_KEY)
+            if info.context is not None
+            else None
+        )
+        if (
+            isinstance(copy_source, EvidencePacket)
+            and copy_source.generated_by_llm
+            and (not self.generated_by_llm or self.source_type != "generated")
+        ):
+            raise ValueError("generated evidence provenance cannot be downgraded")
         return self
 
 
