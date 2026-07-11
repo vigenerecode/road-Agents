@@ -794,6 +794,21 @@ def test_critic_request_frozen_lists_keep_dump_copy_and_construct_contracts():
             candidate.citation_ids.append("bypass")
 
 
+def test_critic_request_frozen_list_storage_cannot_be_reassigned_or_deleted():
+    models = _models()
+    request = models.CriticRequest(
+        **_request_values(evidence=[_packet()], citation_ids=["cit-1"])
+    )
+
+    for values in (request.evidence, request.citation_ids):
+        original = list(values)
+        with pytest.raises(AttributeError):
+            values._items = ("bypass",)
+        with pytest.raises(AttributeError):
+            del values._items
+        assert list(values) == original
+
+
 def test_critic_request_rejects_duplicate_evidence_ids():
     models = _models()
     first = _packet()

@@ -152,6 +152,14 @@ class _FrozenList(Sequence[_T], Generic[_T]):
     def __init__(self, values: Iterable[_T]) -> None:
         self._items = tuple(values)
 
+    def __setattr__(self, name: str, value: object) -> None:
+        if hasattr(self, "_items"):
+            raise AttributeError("frozen list attributes cannot be reassigned")
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("frozen list attributes cannot be deleted")
+
     def __getitem__(self, index: int | slice) -> _T | list[_T]:
         if isinstance(index, slice):
             return list(self._items[index])
