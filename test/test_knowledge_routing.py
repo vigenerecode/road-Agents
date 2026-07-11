@@ -175,7 +175,6 @@ def _tool_runtime(context: UserContext) -> ToolRuntime:
         stream_writer=lambda _value: None,
         tool_call_id="tool-call-1",
         store=None,
-        tools=[],
     )
 
 

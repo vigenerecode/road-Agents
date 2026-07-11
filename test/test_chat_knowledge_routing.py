@@ -14,7 +14,6 @@ def _tool_runtime(context):
         stream_writer=lambda _value: None,
         tool_call_id="knowledge-tool-call",
         store=None,
-        tools=[],
     )
 
 

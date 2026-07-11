@@ -72,7 +72,6 @@ def _runtime(*, store=None) -> ToolRuntime:
         stream_writer=lambda _value: None,
         tool_call_id="p05-log-test",
         store=store,
-        tools=[],
     )
 
 
