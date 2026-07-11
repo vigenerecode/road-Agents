@@ -87,6 +87,7 @@ def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
         from src.agents.knowledge.nl2sql import search_sql_with_evidence
         return await search_sql_with_evidence(
             question=args["question"], llm=deps.llm, db=deps.db_session,
+            role=deps.role,
         )
 
     reg(ToolSpec(
@@ -141,6 +142,7 @@ def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
             embedding_model=deps.embedding_model,
             vector_store=deps.vector_store,
             neo4j_driver=deps.neo4j_driver,
+            role=deps.role,
         )
 
     reg(ToolSpec(

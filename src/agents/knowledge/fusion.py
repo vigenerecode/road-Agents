@@ -12,6 +12,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.agents.knowledge.prompts import FUSION_PROMPT
 from src.agents.knowledge.doc_rag import search_docs_raw, format_doc_context
 from src.agents.knowledge.graph_rag import search_graph_raw
+from src.agents.knowledge.evidence_adapters import (
+    document_hits_to_packets,
+    graph_records_to_packets,
+)
 from src.agents.knowledge.hallucination_check import check_hallucination
 from src.agents.knowledge.safety import INSUFFICIENT_EVIDENCE_MESSAGE
 from src.agents.knowledge.tool_access import OPERATION_ROLES
@@ -57,7 +61,9 @@ async def multi_channel_search_with_evidence(
         )
     if "nl2sql" in channels and db_session:
         from src.agents.knowledge.nl2sql import search_sql_with_evidence
-        tasks["nl2sql"] = search_sql_with_evidence(question, llm, db_session)
+        tasks["nl2sql"] = search_sql_with_evidence(
+            question, llm, db_session, role=role,
+        )
 
     results = {}
     gathered = await asyncio.gather(
@@ -75,60 +81,90 @@ async def multi_channel_search_with_evidence(
             results[key] = result
 
     source_parts = []
-    evidence_parts = []
+    packets = []
 
     doc_hits = results.get("doc_rag")
     if doc_hits:
-        # 加入溯源信息
         ctx = format_doc_context(doc_hits)
         source_parts.append(f"### 文档检索结果\n{ctx}")
-        evidence_parts.append(ctx[:1000])
+        packets.extend(document_hits_to_packets(
+            doc_hits,
+            tool_name="multi_channel_search",
+            role=role,
+        ))
 
     graph_records = results.get("graph_rag")
     if graph_records:
-        graph_str = json.dumps(graph_records, ensure_ascii=False, indent=2)
+        graph_packets = graph_records_to_packets(
+            graph_records,
+            tool_name="multi_channel_search",
+            role=role,
+        )
+        graph_str = json.dumps(
+            [
+                packet.model_dump(mode="json")["content"]
+                for packet in graph_packets
+            ],
+            ensure_ascii=False,
+            indent=2,
+        )
         source_parts.append(f"### 知识图谱检索结果\n{graph_str}")
-        evidence_parts.append(graph_str[:1000])
+        packets.extend(graph_packets)
 
     sql_payload = results.get("nl2sql")
-    if isinstance(sql_payload, ToolPayload) and sql_payload.evidence_count > 0:
-        sql_answer = str(sql_payload.content)
-        source_parts.append(f"### 运营数据查询结果\n{sql_answer}")
-        evidence_parts.append(sql_answer[:1000])
+    if isinstance(sql_payload, ToolPayload) and sql_payload.evidence:
+        sql_rows = [
+            packet.model_dump(mode="json")["content"]
+            for packet in sql_payload.evidence
+        ]
+        source_parts.append(
+            "### 运营数据查询结果\n"
+            + json.dumps(sql_rows, ensure_ascii=False, indent=2)
+        )
+        packets.extend(sql_payload.evidence)
 
-    if not source_parts:
+    packets = list({
+        packet.evidence_id: packet
+        for packet in packets
+        if not packet.generated_by_llm
+    }.values())
+    if not source_parts or not packets:
         return ToolPayload(
             content=INSUFFICIENT_EVIDENCE_MESSAGE,
-            evidence_count=0,
+            evidence=[],
+            safety_code="FUSION_NO_EVIDENCE",
         )
 
     sources = "\n\n".join(source_parts)
-    # 增强回答
     prompt = FUSION_PROMPT.format(
         question=question, sources=sources, role=role,
     )
     response = await llm.ainvoke([SystemMessage(content=prompt)])
     answer = response.content
+    evidence = json.dumps(
+        [packet.model_dump(mode="json")["content"] for packet in packets],
+        ensure_ascii=False,
+        default=str,
+    )
 
-    evidence = "\n".join(evidence_parts)
-
-    # 幻觉检测
-    hal_result = await check_hallucination(question, evidence, answer, llm)
+    try:
+        hal_result = await check_hallucination(question, evidence, answer, llm)
+    except Exception:
+        return ToolPayload(
+            content=INSUFFICIENT_EVIDENCE_MESSAGE,
+            evidence=[],
+            safety_code="HALLUCINATION_CHECK_FAILED",
+        )
     if not hal_result["is_grounded"]:
         return ToolPayload(
             content=INSUFFICIENT_EVIDENCE_MESSAGE,
-            evidence_count=0,
+            evidence=[],
+            safety_code=(
+                hal_result.get("error_code") or "HALLUCINATION_REJECTED"
+            ),
         )
 
-    evidence_count = 0
-    if doc_hits:
-        evidence_count += len(doc_hits)
-    if graph_records:
-        evidence_count += len(graph_records)
-    if isinstance(sql_payload, ToolPayload) and sql_payload.evidence_count > 0:
-        evidence_count += sql_payload.evidence_count
-
-    return ToolPayload(content=answer, evidence_count=evidence_count)
+    return ToolPayload(content=answer, evidence=packets)
 
 
 async def multi_channel_search(

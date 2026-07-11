@@ -12,9 +12,15 @@ from neo4j import AsyncDriver
 from src.agents.knowledge.prompts import (
     PRESCRIPTION_PARSE_PROMPT, PRESCRIPTION_REPORT_PROMPT,
 )
-from src.agents.knowledge.doc_rag import search_docs_raw, format_doc_context
+from src.agents.knowledge.doc_rag import search_docs_raw
 from src.agents.knowledge.graph_rag import search_graph_raw
+from src.agents.knowledge.evidence_adapters import (
+    document_hits_to_packets,
+    graph_records_to_packets,
+    rule_findings_to_packets,
+)
 from src.agents.knowledge.safety import INSUFFICIENT_EVIDENCE_MESSAGE
+from src.agents.knowledge.tool_access import PRESCRIPTION_ROLES
 from src.agents.knowledge.tool_specs import ToolPayload
 from src.infra.vector_store import ChromaVectorStore
 
@@ -50,14 +56,13 @@ async def _check_dosage(
         query, embedding_model, vector_store,
         top_k=5, rerank_top_k=2, doc_type="drug_instruction",
     )
-    context = format_doc_context(hits) if hits else "未找到说明书"
     return {
         "type": "dosage",
         "drug": drug_name,
         "input_dosage": dosage,
-        "reference": context[:500],
-        "source": hits[0]["doc_name"] if hits else "无",
+        "result": "已找到药品说明书剂量依据" if hits else "未找到药品说明书剂量依据",
         "evidence_count": len(hits),
+        "_evidence_hits": hits,
     }
 
 
@@ -72,8 +77,8 @@ async def _check_interaction(
             "type": "interaction",
             "drugs": drug_names,
             "result": "单药无需配伍校验",
-            "records": [],
             "evidence_count": 0,
+            "_evidence_records": [],
         }
 
     query = f"{'、'.join(drug_names)} 之间是否有药物相互作用或配伍禁忌"
@@ -83,9 +88,12 @@ async def _check_interaction(
     return {
         "type": "interaction",
         "drugs": drug_names,
-        "records": records[:10],
-        "result": json.dumps(records[:10], ensure_ascii=False) if records else "知识图谱中未发现配伍禁忌记录",
+        "result": (
+            f"知识图谱发现 {len(records[:10])} 条配伍相关记录"
+            if records else "知识图谱中未发现配伍禁忌记录"
+        ),
         "evidence_count": len(records[:10]),
+        "_evidence_records": records[:10],
     }
 
 
@@ -101,15 +109,27 @@ async def _check_allergy(
     2. GraphRAG 成分级匹配：查药品所属类别，与过敏史交叉比对
     """
     conflicts = []
+    supporting_records = []
+    rule_findings = []
     allergy_set = {a.lower() for a in allergies}
 
     for drug in drug_names:
         if drug.lower() in allergy_set:
             conflicts.append({"drug": drug, "allergy": drug, "level": "exact_match"})
+            rule_findings.append({
+                "rule_type": "allergy_exact_match",
+                "drug": drug,
+                "allergy": drug,
+            })
             continue
         for allergy in allergies:
             if allergy.lower() in drug.lower() or drug.lower() in allergy.lower():
                 conflicts.append({"drug": drug, "allergy": allergy, "level": "name_match"})
+                rule_findings.append({
+                    "rule_type": "allergy_name_match",
+                    "drug": drug,
+                    "allergy": allergy,
+                })
                 break
 
     # 动态生成 Cypher 语句
@@ -122,12 +142,14 @@ async def _check_allergy(
         records = await search_graph_raw(query, neo4j_driver, llm)
         if records:
             for r in records[:10]:
-                r_str = json.dumps(r, ensure_ascii=False).lower()
+                r_str = json.dumps(r, ensure_ascii=False, default=str).lower()
                 for allergy in allergies:
                     if allergy.lower() in r_str:
                         drug_in_record = next(
                             (d for d in drug_names if d.lower() in r_str), None,
                         )
+                        if drug_in_record:
+                            supporting_records.append(r)
                         if drug_in_record and not any(
                             c["drug"] == drug_in_record for c in conflicts
                         ):
@@ -135,7 +157,6 @@ async def _check_allergy(
                                 "drug": drug_in_record,
                                 "allergy": allergy,
                                 "level": "component_match",
-                                "evidence": json.dumps(r, ensure_ascii=False)[:200],
                             })
 
     return {
@@ -147,6 +168,8 @@ async def _check_allergy(
             if conflicts else "未发现过敏冲突"
         ),
         "evidence_count": len(conflicts),
+        "_evidence_records": supporting_records,
+        "_rule_findings": rule_findings,
     }
 
 
@@ -166,6 +189,14 @@ async def _check_duplicate(drug_list: list[dict]) -> dict:
         "duplicates": duplicates,
         "result": f"重复用药：{duplicates}" if duplicates else "未发现重复用药",
         "evidence_count": duplicate_count,
+        "_rule_findings": [
+            {
+                "rule_type": "duplicate_medication",
+                "drug": drug,
+                "count": len(items),
+            }
+            for drug, items in duplicates.items()
+        ],
     }
 
 
@@ -175,6 +206,7 @@ async def review_prescription_with_evidence(
     embedding_model: Embeddings,
     vector_store: ChromaVectorStore,
     neo4j_driver: AsyncDriver,
+    role: str = "doctor",
 ) -> ToolPayload:
     """
     处方审核完整流程：
@@ -187,7 +219,8 @@ async def review_prescription_with_evidence(
     if not drugs:
         return ToolPayload(
             content="未能从您的描述中识别出具体药品信息，请提供药品名称、剂量等详细信息。",
-            evidence_count=0,
+            evidence=[],
+            safety_code="PRESCRIPTION_PARSE_FAILED",
         )
 
     drug_names = [d["name"] for d in drugs if d.get("name")]
@@ -228,19 +261,51 @@ async def review_prescription_with_evidence(
         else:
             check_results.append(result)
 
-    evidence_count = sum(
-        result.get("evidence_count", 0)
-        for result in check_results
-        if isinstance(result, dict)
-    )
-    if evidence_count == 0:
+    evidence = []
+    for result in check_results:
+        if not isinstance(result, dict):
+            continue
+        evidence.extend(document_hits_to_packets(
+            result.get("_evidence_hits", []),
+            tool_name="prescription_review",
+            role=role,
+            permission="high_risk",
+            allowed_roles=PRESCRIPTION_ROLES,
+        ))
+        evidence.extend(graph_records_to_packets(
+            result.get("_evidence_records", []),
+            tool_name="prescription_review",
+            role=role,
+            permission="high_risk",
+            allowed_roles=PRESCRIPTION_ROLES,
+        ))
+        evidence.extend(rule_findings_to_packets(
+            result.get("_rule_findings", []),
+            tool_name="prescription_review",
+            role=role,
+            permission="high_risk",
+            allowed_roles=PRESCRIPTION_ROLES,
+        ))
+
+    evidence = list({packet.evidence_id: packet for packet in evidence}.values())
+    if not evidence:
         return ToolPayload(
             content=INSUFFICIENT_EVIDENCE_MESSAGE,
-            evidence_count=0,
+            evidence=[],
+            safety_code="PRESCRIPTION_NO_EVIDENCE",
         )
 
+    report_results = [
+        {
+            key: value
+            for key, value in result.items()
+            if not key.startswith("_")
+        }
+        for result in check_results
+        if isinstance(result, dict)
+    ]
     results_str = json.dumps(
-        check_results, ensure_ascii=False, indent=2, default=str,
+        report_results, ensure_ascii=False, indent=2, default=str,
     )
     prescription_str = json.dumps(prescription, ensure_ascii=False, indent=2)
 
@@ -250,7 +315,7 @@ async def review_prescription_with_evidence(
     response = await llm.ainvoke([SystemMessage(content=prompt)])
     return ToolPayload(
         content=response.content,
-        evidence_count=evidence_count,
+        evidence=evidence,
     )
 
 
@@ -260,6 +325,7 @@ async def review_prescription(
     embedding_model: Embeddings,
     vector_store: ChromaVectorStore,
     neo4j_driver: AsyncDriver,
+    role: str = "doctor",
 ) -> str:
     """兼容旧调用方：只返回处方审核的用户可见字符串。"""
     payload = await review_prescription_with_evidence(
@@ -268,6 +334,7 @@ async def review_prescription(
         embedding_model=embedding_model,
         vector_store=vector_store,
         neo4j_driver=neo4j_driver,
+        role=role,
     )
     if payload.evidence_count == 0:
         return INSUFFICIENT_EVIDENCE_MESSAGE

@@ -1,0 +1,292 @@
+"""Pure adapters from raw knowledge sources to stable evidence packets."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping
+from datetime import date, datetime
+from decimal import Decimal
+from hashlib import sha256
+from typing import Any
+
+from src.agents.knowledge.critic_models import (
+    EvidenceAccessContext,
+    EvidencePacket,
+    ToolPermission,
+)
+from src.agents.knowledge.tool_access import OPERATION_ROLES
+
+
+_DOCUMENT_METADATA_KEYS = {
+    "document_id": "document_id",
+    "chunk_id": "chunk_id",
+    "chunk_index": "chunk_index",
+    "page_number": "page_number",
+    "doc_type": "doc_type",
+}
+
+
+def _json_safe(value: Any) -> Any:
+    """Return a deterministic, finite JSON-compatible representation."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value):
+            return value
+        if math.isnan(value):
+            return "NaN"
+        return "Infinity" if value > 0 else "-Infinity"
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, Mapping):
+        return {
+            str(key): _json_safe(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        items = [_json_safe(item) for item in value]
+        return sorted(items, key=_canonical_json)
+
+    if hasattr(value, "isoformat"):
+        try:
+            return str(value.isoformat())
+        except (TypeError, ValueError):
+            pass
+    try:
+        mapped = dict(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return _json_safe(mapped)
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(
+        _json_safe(value),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def _digest(value: Any) -> str:
+    return sha256(_canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def _packet_ids(source_type: str, identity: Any) -> tuple[str, str, str]:
+    digest = _digest({"source_type": source_type, "identity": identity})
+    return (
+        f"evidence-{digest}",
+        f"source-{digest}",
+        f"citation-{digest}",
+    )
+
+
+def _safe_basename(value: Any) -> str:
+    text = str(value or "").strip().replace("\\", "/")
+    if not text:
+        return "未知文档"
+    text = text.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    return text.rsplit("/", 1)[-1] or "未知文档"
+
+
+def _safe_metadata_value(value: Any) -> Any | None:
+    safe = _json_safe(value)
+    if isinstance(safe, str):
+        lowered = safe.lower()
+        if "\\" in safe or "/" in safe or "://" in lowered:
+            return None
+    return safe
+
+
+def _document_metadata(hit: Mapping[str, Any]) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    for source_key, target_key in _DOCUMENT_METADATA_KEYS.items():
+        if source_key not in hit:
+            continue
+        value = _safe_metadata_value(hit[source_key])
+        if value is not None:
+            metadata[target_key] = value
+    if "chunk_id" not in metadata and "id" in hit:
+        value = _safe_metadata_value(hit["id"])
+        if value is not None:
+            metadata["chunk_id"] = value
+    return metadata
+
+
+def _document_label(hit: Mapping[str, Any]) -> str:
+    name = _safe_basename(
+        hit.get("title") or hit.get("doc_name") or hit.get("source") or ""
+    )
+    page = hit.get("page_number")
+    return f"{name}，第{page}页" if page not in (None, "") else name
+
+
+def _score(hit: Mapping[str, Any]) -> float | None:
+    raw = hit.get("rerank_score", hit.get("score"))
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return min(1.0, max(0.0, value))
+
+
+def document_hits_to_packets(
+    hits: list[dict],
+    *,
+    tool_name: str,
+    role: str,
+    permission: ToolPermission = "read",
+    allowed_roles: tuple[str, ...] | None = None,
+) -> list[EvidencePacket]:
+    packets: list[EvidencePacket] = []
+    seen: set[str] = set()
+    for hit in hits:
+        text = hit.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        metadata = _document_metadata(hit)
+        label = _document_label(hit)
+        identity: Any
+        if hit.get("id") not in (None, ""):
+            identity = {"chroma_id": _json_safe(hit["id"])}
+        else:
+            identity = {
+                "label": label,
+                "metadata": metadata,
+                "text": text,
+            }
+        evidence_id, source_id, citation_id = _packet_ids("document", identity)
+        if evidence_id in seen:
+            continue
+        seen.add(evidence_id)
+        packets.append(EvidencePacket(
+            evidence_id=evidence_id,
+            source_id=source_id,
+            citation_id=citation_id,
+            tool_name=tool_name,
+            source_type="document",
+            source_label=label,
+            content=text,
+            score=_score(hit),
+            access_context=EvidenceAccessContext(
+                request_role=role,
+                tool_permission=permission,
+                allowed_roles=allowed_roles,
+            ),
+            metadata=metadata,
+            generated_by_llm=False,
+        ))
+    return packets
+
+
+def _records_to_packets(
+    records: list[dict],
+    *,
+    tool_name: str,
+    role: str,
+    source_type: str,
+    source_label: str,
+    permission: ToolPermission,
+    allowed_roles: tuple[str, ...] | None,
+) -> list[EvidencePacket]:
+    packets: list[EvidencePacket] = []
+    seen: set[str] = set()
+    for record in records:
+        content = _json_safe(record)
+        if not isinstance(content, (dict, list)) or not content:
+            continue
+        evidence_id, source_id, citation_id = _packet_ids(source_type, content)
+        if evidence_id in seen:
+            continue
+        seen.add(evidence_id)
+        packets.append(EvidencePacket(
+            evidence_id=evidence_id,
+            source_id=source_id,
+            citation_id=citation_id,
+            tool_name=tool_name,
+            source_type=source_type,
+            source_label=source_label,
+            content=content,
+            access_context=EvidenceAccessContext(
+                request_role=role,
+                tool_permission=permission,
+                allowed_roles=allowed_roles,
+            ),
+            metadata={},
+            generated_by_llm=False,
+        ))
+    return packets
+
+
+def graph_records_to_packets(
+    records: list[dict],
+    *,
+    tool_name: str,
+    role: str,
+    permission: ToolPermission = "read",
+    allowed_roles: tuple[str, ...] | None = None,
+) -> list[EvidencePacket]:
+    return _records_to_packets(
+        records,
+        tool_name=tool_name,
+        role=role,
+        source_type="graph",
+        source_label="知识图谱记录",
+        permission=permission,
+        allowed_roles=allowed_roles,
+    )
+
+
+def sql_rows_to_packets(
+    rows: list[dict],
+    *,
+    tool_name: str,
+    role: str,
+    allowed_roles: tuple[str, ...] = OPERATION_ROLES,
+) -> list[EvidencePacket]:
+    return _records_to_packets(
+        rows,
+        tool_name=tool_name,
+        role=role,
+        source_type="sql",
+        source_label="结构化查询结果",
+        permission="read",
+        allowed_roles=allowed_roles,
+    )
+
+
+def rule_findings_to_packets(
+    findings: list[dict],
+    *,
+    tool_name: str,
+    role: str,
+    permission: ToolPermission = "high_risk",
+    allowed_roles: tuple[str, ...] | None = None,
+) -> list[EvidencePacket]:
+    return _records_to_packets(
+        findings,
+        tool_name=tool_name,
+        role=role,
+        source_type="rule",
+        source_label="确定性规则命中",
+        permission=permission,
+        allowed_roles=allowed_roles,
+    )
+
+
+__all__ = [
+    "document_hits_to_packets",
+    "graph_records_to_packets",
+    "rule_findings_to_packets",
+    "sql_rows_to_packets",
+]

@@ -115,12 +115,15 @@ async def test_graph_search_marks_no_records_as_explicit_empty_evidence(monkeypa
 
 
 async def test_graph_backend_failure_is_not_reported_as_empty_evidence():
-    with pytest.raises(RuntimeError, match="graph backend unavailable"):
-        await graph_rag.search_graph_with_evidence(
-            question="高血压相关药物",
-            neo4j_driver=FailingGraphDriver(),
-            llm=GraphScriptLLM(),
-        )
+    payload = await graph_rag.search_graph_with_evidence(
+        question="高血压相关药物",
+        neo4j_driver=FailingGraphDriver(),
+        llm=GraphScriptLLM(),
+    )
+
+    assert payload.evidence == []
+    assert payload.evidence_count == 0
+    assert payload.safety_code == "GRAPH_RETRIEVAL_FAILED"
 
 
 async def test_registry_falls_back_when_doc_raw_backend_fails():

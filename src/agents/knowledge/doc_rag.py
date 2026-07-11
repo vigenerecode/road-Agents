@@ -7,6 +7,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.embeddings import Embeddings
 
 from src.agents.knowledge.prompts import DOC_QA_PROMPT
+from src.agents.knowledge.evidence_adapters import document_hits_to_packets
 from src.agents.knowledge.tool_specs import ToolPayload
 from src.infra.vector_store import ChromaVectorStore
 
@@ -96,14 +97,27 @@ async def search_docs_with_evidence(
     if not hits:
         return ToolPayload(
             content="当前知识库中未找到与您问题相关的文档内容。",
-            evidence_count=0,
+            evidence=[],
+            safety_code="DOC_NO_EVIDENCE",
+        )
+
+    evidence = document_hits_to_packets(
+        hits,
+        tool_name="doc_rag_search",
+        role=role,
+    )
+    if not evidence:
+        return ToolPayload(
+            content="当前知识库中未找到与您问题相关的文档内容。",
+            evidence=[],
+            safety_code="DOC_NO_EVIDENCE",
         )
 
     context = format_doc_context(hits)
 
     prompt = DOC_QA_PROMPT.format(question=question, context=context, role=role)
     response = await llm.ainvoke([SystemMessage(content=prompt)])
-    return ToolPayload(content=response.content, evidence_count=len(hits))
+    return ToolPayload(content=response.content, evidence=evidence)
 
 
 async def search_docs(

@@ -90,7 +90,10 @@ def build_knowledge_tools(deps: KnowledgeDeps) -> list:
             return "数据库连接不可用，无法执行查询。"
         from src.agents.knowledge.nl2sql import search_sql
         with Timer() as t:
-            result = await search_sql(question=question, llm=deps.llm, db=deps.db_session)
+            result = await search_sql(
+                question=question, llm=deps.llm, db=deps.db_session,
+                role=deps.role,
+            )
         QueryAuditLog.log(
             deps.user_id, deps.role, question, "nl2sql",
             ["nl2sql"], result[:80], t.elapsed_ms,
@@ -133,6 +136,7 @@ def build_knowledge_tools(deps: KnowledgeDeps) -> list:
                 embedding_model=deps.embedding_model,
                 vector_store=deps.vector_store,
                 neo4j_driver=deps.neo4j_driver,
+                role=deps.role,
             )
         QueryAuditLog.log(
             deps.user_id, deps.role, question, "prescription",

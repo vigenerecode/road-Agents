@@ -10,6 +10,7 @@ from neo4j import AsyncDriver
 from src.agents.knowledge.prompts import (
     ENTITY_EXTRACT_PROMPT, NL2CYPHER_PROMPT, GRAPH_QA_PROMPT,
 )
+from src.agents.knowledge.evidence_adapters import graph_records_to_packets
 from src.agents.knowledge.tool_specs import ToolPayload
 
 MAX_CYPHER_RETRIES = 2
@@ -96,20 +97,44 @@ async def search_graph_with_evidence(
     role: str = "patient",
 ) -> ToolPayload:
     """GraphRAG 完整流程，并显式返回图记录数量。"""
-    records = await search_graph_raw(question, neo4j_driver, llm)
+    try:
+        records = await search_graph_raw(question, neo4j_driver, llm)
+    except Exception:
+        return ToolPayload(
+            content="知识图谱检索暂时失败，请稍后重试。",
+            evidence=[],
+            safety_code="GRAPH_RETRIEVAL_FAILED",
+        )
 
     if not records:
         return ToolPayload(
             content="知识图谱中未找到与您问题相关的信息。",
-            evidence_count=0,
+            evidence=[],
+            safety_code="GRAPH_NO_EVIDENCE",
         )
 
-    graph_result = json.dumps(records, ensure_ascii=False, indent=2)
+    evidence = graph_records_to_packets(
+        records,
+        tool_name="graph_rag_search",
+        role=role,
+    )
+    if not evidence:
+        return ToolPayload(
+            content="知识图谱中未找到与您问题相关的信息。",
+            evidence=[],
+            safety_code="GRAPH_NO_EVIDENCE",
+        )
+
+    graph_result = json.dumps(
+        [packet.model_dump(mode="json")["content"] for packet in evidence],
+        ensure_ascii=False,
+        indent=2,
+    )
     prompt = GRAPH_QA_PROMPT.format(
         question=question, graph_result=graph_result, role=role,
     )
     response = await llm.ainvoke([SystemMessage(content=prompt)])
-    return ToolPayload(content=response.content, evidence_count=len(records))
+    return ToolPayload(content=response.content, evidence=evidence)
 
 
 async def search_graph(

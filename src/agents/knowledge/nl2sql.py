@@ -13,6 +13,8 @@ from sqlalchemy import text
 
 from src.agents.knowledge.prompts import NL2SQL_PROMPT, SQL_QA_PROMPT
 from src.agents.knowledge.tool_specs import ToolPayload
+from src.agents.knowledge.evidence_adapters import sql_rows_to_packets
+from src.agents.knowledge.tool_access import OPERATION_ROLES
 
 MAX_SQL_RETRIES = 2
 SQL_TIMEOUT_SECONDS = 10
@@ -640,18 +642,41 @@ async def search_sql_with_evidence(
     question: str,
     llm: BaseChatModel,
     db: AsyncSession,
+    role: str = "operator",
 ) -> ToolPayload:
+    if role not in OPERATION_ROLES:
+        return ToolPayload(
+            content="当前角色无权执行运营数据查询。",
+            evidence=[],
+            safety_code="ROLE_ACCESS_DENIED",
+        )
     data, executed_sql = await _search_sql_raw_with_sql(question, llm, db)
     if isinstance(data, str):
-        safety_code = (
-            SQL_POLICY_REJECTED
-            if data == _SQL_POLICY_REJECTED_MESSAGE
-            else None
-        )
+        if data == _SQL_POLICY_REJECTED_MESSAGE:
+            safety_code = SQL_POLICY_REJECTED
+        elif "超时" in data:
+            safety_code = "SQL_TIMEOUT"
+        elif "失败" in data:
+            safety_code = "SQL_EXECUTION_FAILED"
+        else:
+            safety_code = "SQL_NO_EVIDENCE"
         return ToolPayload(
             content=data,
             evidence=[],
             safety_code=safety_code,
+        )
+
+    evidence = sql_rows_to_packets(
+        data,
+        tool_name="nl2sql_query",
+        role=role,
+        allowed_roles=OPERATION_ROLES,
+    )
+    if not evidence:
+        return ToolPayload(
+            content="未查询到相关数据。",
+            evidence=[],
+            safety_code="SQL_NO_EVIDENCE",
         )
 
     result_str = json.dumps(data, ensure_ascii=False, indent=2, default=str)
@@ -660,14 +685,15 @@ async def search_sql_with_evidence(
         question=question, sql=executed_sql or "", result=result_str,
     )
     response = await llm.ainvoke([SystemMessage(content=prompt)])
-    return ToolPayload(content=response.content, evidence_count=len(data))
+    return ToolPayload(content=response.content, evidence=evidence)
 
 
 async def search_sql(
     question: str,
     llm: BaseChatModel,
     db: AsyncSession,
+    role: str = "operator",
 ) -> str:
     """兼容旧调用方：只返回 NL2SQL 的用户可见字符串。"""
-    payload = await search_sql_with_evidence(question, llm, db)
+    payload = await search_sql_with_evidence(question, llm, db, role=role)
     return str(payload.content)

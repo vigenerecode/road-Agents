@@ -214,7 +214,7 @@ async def test_fusion_nl2sql_zero_evidence_is_not_added_as_a_source(monkeypatch)
     assert payload.evidence_count == 0
 
 
-async def test_fusion_nl2sql_counts_only_payload_evidence(monkeypatch):
+async def test_fusion_nl2sql_rejects_legacy_counts_only_payload(monkeypatch):
     calls = {"with_evidence": 0}
 
     async def legacy_sql(*_args, **_kwargs):
@@ -240,8 +240,10 @@ async def test_fusion_nl2sql_counts_only_payload_evidence(monkeypatch):
     )
 
     assert calls["with_evidence"] == 1
-    assert payload.content == "基于 SQL 证据的融合回答"
-    assert payload.evidence_count == 3
+    assert payload.content == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert payload.evidence == []
+    assert payload.evidence_count == 0
+    assert payload.safety_code == "FUSION_NO_EVIDENCE"
 
 
 async def test_patient_fusion_nl2sql_request_fails_closed_before_sql(monkeypatch):

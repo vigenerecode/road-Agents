@@ -77,6 +77,12 @@ async def test_review_prescription_returns_partial_report_when_one_check_fails(m
             "type": "dosage",
             "result": "剂量待人工确认",
             "evidence_count": 1,
+            "_evidence_hits": [{
+                "id": "p0-dose-hit",
+                "doc_name": "drug-instruction.pdf",
+                "page_number": 1,
+                "text": "布洛芬说明书剂量依据",
+            }],
         }
 
     class FakeLlm:
