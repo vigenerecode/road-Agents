@@ -1,5 +1,6 @@
 # 读取环境变量
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
@@ -39,6 +40,10 @@ class Settings(BaseSettings):
     MEMORY_RECALL_LIMIT: int = Field(default=5, ge=1, le=20)
     MEMORY_RECALL_MIN_SCORE: float = Field(default=0.60, ge=0.0, le=1.0)
     MEMORY_DECAY_HALF_LIFE_DAYS: float = Field(default=180.0, gt=0.0, le=3650.0)
+
+    # Knowledge Agent execution mode
+    KNOWLEDGE_AGENT_MODE: Literal["react", "framework"] = "react"
+    KNOWLEDGE_REACT_MAX_STEPS: int = Field(default=4, ge=1, le=10)
 
     # Neo4j
     NEO4J_URI: str = "bolt://localhost:7687"

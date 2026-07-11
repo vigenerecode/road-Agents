@@ -85,9 +85,21 @@ def create_app() -> FastAPI:
 # 创建fastapi 应用
 app = create_app()
 
+
+@app.get("/", include_in_schema=False)
+async def service_info() -> dict[str, str]:
+    return {
+        "name": app.title,
+        "status": "ok",
+        "docs": "/docs",
+        "health": "/health",
+        "chat": "/api/v1/chat",
+    }
+
+
 # 健康检查路由； 能访问通，就代表应用启动
 @app.get("/health")
-async def root():
+async def health_check():
     # prometheus 规范约束，返回的 status 必须是 ok，代表健康
     return {"status": "ok"}
 

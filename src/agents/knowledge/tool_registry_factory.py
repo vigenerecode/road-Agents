@@ -11,6 +11,7 @@ handler 统一签名为 async (arguments: dict) -> str，参数从 dict 里取�
 from __future__ import annotations
 
 from src.agents.knowledge.tools import KnowledgeDeps, _rewrite
+from src.agents.knowledge.tool_access import OPERATION_ROLES, PRESCRIPTION_ROLES
 from src.agents.knowledge.tool_registry import ToolRegistry
 from src.agents.knowledge.tool_specs import ToolSpec
 
@@ -100,7 +101,7 @@ def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
         permission="read",
         timeout_seconds=12.0,
         max_retries=0,  # SQL 内部已有 LLM 重生成重试，此处不叠加
-        allowed_roles=("operator", "admin", "doctor"),  # 运营数据仅限运营/管理/医生
+        allowed_roles=OPERATION_ROLES,
     ))
 
     # ---- multi_channel_search：多通道融合（只读） ----
@@ -152,7 +153,7 @@ def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
         permission="high_risk",
         timeout_seconds=25.0,
         max_retries=0,
-        allowed_roles=("doctor", "pharmacist", "admin"),  # 处方审核仅限医生/药师/管理
+        allowed_roles=PRESCRIPTION_ROLES,
     ))
 
     return registry

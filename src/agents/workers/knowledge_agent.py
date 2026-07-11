@@ -3,6 +3,7 @@
 from langchain.agents import create_agent
 from langchain_deepseek import ChatDeepSeek
 from langchain_community.embeddings import DashScopeEmbeddings
+from loguru import logger
 
 from src.core.config import get_settings
 from src.infra.neo4j_client import get_neo4j_driver
@@ -127,7 +128,53 @@ async def run_knowledge_react(
     deps = _build_deps(db_session, user_id, role)
     registry = build_tool_registry(deps)
     tracer = AgentTracer(session_id=session_id, user_id=user_id)
+    tracer.record(
+        node="runner_start",
+        status="ok",
+        observation_summary="mode=react",
+    )
     runner = ReActToolRunner(
         llm=deps.llm, registry=registry, max_steps=max_steps, tracer=tracer,
     )
     return await runner.run(question)
+
+
+async def answer_knowledge_question(
+    question: str,
+    *,
+    db_session=None,
+    user_id: str = "anonymous",
+    role: str = "patient",
+    session_id: str | None = None,
+    mode: str | None = None,
+) -> str:
+    """Run the configured Knowledge Agent implementation behind one interface."""
+    selected_mode = mode or settings.KNOWLEDGE_AGENT_MODE
+    if selected_mode == "react":
+        result = await run_knowledge_react(
+            question,
+            db_session=db_session,
+            user_id=user_id,
+            role=role,
+            session_id=session_id,
+            max_steps=settings.KNOWLEDGE_REACT_MAX_STEPS,
+        )
+        logger.info(
+            "Knowledge Agent 完成 | mode=react trace_id={} stop_reason={}",
+            result.trace_id,
+            result.stop_reason,
+        )
+        return result.answer
+
+    if selected_mode == "framework":
+        agent = create_knowledge_agent(
+            db_session=db_session,
+            user_id=user_id,
+            role=role,
+        )
+        result = await agent.ainvoke(
+            {"messages": [{"role": "user", "content": question}]}
+        )
+        return str(result["messages"][-1].content)
+
+    raise ValueError(f"Unsupported KNOWLEDGE_AGENT_MODE: {selected_mode}")

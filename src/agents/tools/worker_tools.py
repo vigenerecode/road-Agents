@@ -1,34 +1,24 @@
-# src/agents/worker_tools.py
-
-from langchain_core.tools import tool
-from src.agents.workers.report_agent import get_report_agent
-from src.agents.workers.drug_agent import get_drug_agent
-from src.agents.workers.knowledge_agent import get_knowledge_agent
-from src.agents.workers.operation_agent import get_operation_agent
-
-
 from dataclasses import dataclass
 
 from langchain_core.tools import tool
-from langgraph.prebuilt import ToolRuntime
+from langchain.tools import ToolRuntime
 
-from src.agents.workers.report_agent import get_report_agent
-from src.agents.workers.drug_agent import get_drug_agent
-from src.agents.workers.knowledge_agent import get_knowledge_agent
-from src.agents.workers.operation_agent import get_operation_agent
-
-from src.agents.inquiry.graph import run_inquiry, InquiryDeps, build_inquiry_deps
+from src.agents.inquiry.graph import build_inquiry_deps, run_inquiry
 from src.agents.inquiry.state import InquiryPhase
+from src.agents.workers.drug_agent import get_drug_agent
 from src.agents.workers.inquiry_agent import handle_handoff
+from src.agents.workers.knowledge_agent import answer_knowledge_question
+from src.agents.workers.operation_agent import get_operation_agent
+from src.agents.workers.report_agent import get_report_agent
 from src.infra.redis_cache import get_checkpointer_redis
-from src.core.config import get_settings
 
-settings = get_settings()
 
 @dataclass
 class UserContext:  # 用户上下文
     user_id: str
     session_id: str
+    role: str = "patient"
+
 
 # 仅第一轮会发起调用
 @tool
@@ -108,17 +98,22 @@ async def call_drug_agent(message: str) -> str:
 
 
 @tool
-async def call_knowledge_agent(message: str) -> str:
+async def call_knowledge_agent(
+    message: str,
+    runtime: ToolRuntime[UserContext],
+) -> str:
     """
     调用知识问答Agent，回答医学知识类问题。
     适用场景：询问疾病知识、治疗方案、医学术语解释、文献检索时。
     message: 患者或医生的医学知识问题。
     """
-    agent = get_knowledge_agent()
-    result = await agent.ainvoke(
-        {"messages": [{"role": "user", "content": message}]}
+    context = runtime.context
+    return await answer_knowledge_question(
+        message,
+        user_id=context.user_id,
+        session_id=context.session_id,
+        role=context.role,
     )
-    return result["messages"][-1].content
 
 
 @tool

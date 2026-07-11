@@ -151,6 +151,10 @@ async def chat_stream(
                 async for chunk in agent.astream(
                     {"messages": [{"role": "user", "content": req.message}]},
                     config=config,
+                    context=UserContext(
+                        user_id=req.user_id,
+                        session_id=req.session_id,
+                    ),
                     stream_mode="messages",
                 ):
                     if isinstance(chunk, tuple):

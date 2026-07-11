@@ -8,6 +8,7 @@ from neo4j import AsyncDriver
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.agents.knowledge.audit import QueryAuditLog, Timer
+from src.agents.knowledge.tool_access import tool_visible_to_role
 from src.infra.vector_store import ChromaVectorStore
 
 
@@ -139,10 +140,11 @@ def build_knowledge_tools(deps: KnowledgeDeps) -> list:
         )
         return result
 
-    return [
+    tools = [
         search_knowledge_docs,
         search_knowledge_graph,
         search_knowledge_sql,
         search_knowledge_multi,
         review_prescription_tool,
     ]
+    return [item for item in tools if tool_visible_to_role(item.name, deps.role)]
