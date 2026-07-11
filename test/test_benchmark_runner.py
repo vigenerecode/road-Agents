@@ -18,6 +18,14 @@ from src.evaluation.runner import (
     load_observations,
     run_benchmark,
 )
+from scripts.run_benchmark import main as benchmark_main
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MVP_DATASET = PROJECT_ROOT / "evals" / "datasets" / "knowledge_mvp_v1.jsonl"
+MVP_FIXTURE = (
+    PROJECT_ROOT / "evals" / "fixtures" / "knowledge_mvp_demo_results.jsonl"
+)
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
@@ -244,3 +252,38 @@ def test_write_reports_uses_requested_directory(tmp_path):
 
     assert json_path == tmp_path / "nested" / "report.json"
     assert markdown_path == tmp_path / "nested" / "report.md"
+
+
+def test_mvp_dataset_has_12_unique_cases():
+    cases = load_cases(MVP_DATASET)
+
+    assert len(cases) == 12
+    assert len({case.id for case in cases}) == 12
+
+
+def test_demo_fixture_covers_dataset_and_is_fixture():
+    cases = load_cases(MVP_DATASET)
+    observations = load_observations(MVP_FIXTURE)
+
+    assert {item.case_id for item in observations} == {case.id for case in cases}
+    assert {item.run_kind for item in observations} == {"fixture"}
+
+
+def test_benchmark_cli_writes_run_directory(tmp_path):
+    exit_code = benchmark_main(
+        [
+            "--dataset",
+            str(MVP_DATASET),
+            "--results",
+            str(MVP_FIXTURE),
+            "--output-dir",
+            str(tmp_path),
+            "--run-id",
+            "mvp-test",
+        ]
+    )
+
+    assert exit_code == 0
+    report_dir = tmp_path / "mvp-test"
+    assert (report_dir / "report.json").exists()
+    assert (report_dir / "report.md").exists()

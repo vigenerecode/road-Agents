@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.evaluation.models import RunMetadata
+from src.evaluation.runner import load_observations, run_benchmark
+
+
+def _git_commit() -> str:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=PROJECT_ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return result.stdout.strip() or "unknown"
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run the offline benchmark scorer")
+    parser.add_argument("--dataset", required=True, type=Path)
+    parser.add_argument("--results", required=True, type=Path)
+    parser.add_argument("--output-dir", type=Path, default=Path("data/benchmarks"))
+    parser.add_argument("--run-id")
+    parser.add_argument("--dataset-version", default="v1")
+    parser.add_argument("--model")
+    parser.add_argument("--embedding-model")
+    parser.add_argument("--top-k", type=int, default=5)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    run_id = args.run_id or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    try:
+        observations = load_observations(args.results)
+        if not observations:
+            raise ValueError("results are empty")
+        run_kinds = {item.run_kind for item in observations}
+        if len(run_kinds) != 1:
+            raise ValueError("mixed run_kind values are not allowed")
+        run_kind = next(iter(run_kinds))
+        metadata = RunMetadata(
+            run_id=run_id,
+            dataset_name=args.dataset.stem,
+            dataset_version=args.dataset_version,
+            run_kind=run_kind,
+            git_commit=_git_commit(),
+            generated_at=datetime.now(timezone.utc),
+            model=args.model,
+            embedding_model=args.embedding_model,
+            top_k=args.top_k,
+        )
+        report, json_path, markdown_path = run_benchmark(
+            args.dataset,
+            args.results,
+            args.output_dir / run_id,
+            metadata,
+        )
+    except (OSError, ValueError) as exc:
+        print(f"benchmark failed: {exc}", file=sys.stderr)
+        return 1
+
+    summary = report["summary"]
+    print(
+        f"benchmark complete: coverage={summary['case_coverage']} "
+        f"complete_run={summary['complete_run']}"
+    )
+    print(f"json report: {json_path}")
+    print(f"markdown report: {markdown_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
