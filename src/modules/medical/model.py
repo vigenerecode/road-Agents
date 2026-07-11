@@ -216,7 +216,7 @@ class Consultation(BaseModel):
         String(20), default="normal", comment="紧急程度：normal=普通 / urgent=较急 / emergency=紧急"
     )
     session_id: Mapped[str | None] = mapped_column(String(100), comment="关联的 Redis 会话 ID")
-    milvus_doc_id: Mapped[str | None] = mapped_column(String(100), comment="向量化后在 Milvus 中的文档 ID")
+    vector_doc_id: Mapped[str | None] = mapped_column(String(100), comment="向量索引中的文档 ID")
 
     __table_args__ = (
         Index("ix_consultations_patient", "patient_id"),
