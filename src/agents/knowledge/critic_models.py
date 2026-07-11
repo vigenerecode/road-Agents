@@ -5,14 +5,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from types import MappingProxyType
-from typing import Any, Literal
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from math import isfinite
+from typing import Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     field_serializer,
     field_validator,
     model_validator,
@@ -48,7 +50,8 @@ ToolAttemptStatus = Literal[
     "policy_rejected",
     "unknown",
 ]
-EvidenceContent = str | dict[str, Any] | list[Any]
+EvidenceContent = str | dict[str, JsonValue] | list[JsonValue]
+EvidenceMetadata = dict[str, JsonValue]
 
 
 class _StrictContract(BaseModel):
@@ -61,17 +64,42 @@ def _require_non_blank(value: str, field_name: str) -> str:
     return value
 
 
-def _freeze_nested_value(value: Any) -> Any:
+@dataclass(frozen=True, slots=True)
+class _FrozenJsonObject(Mapping[str, object]):
+    _items: tuple[tuple[str, object], ...]
+
+    def __getitem__(self, key: str) -> object:
+        for item_key, item_value in self._items:
+            if item_key == key:
+                return item_value
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return (key for key, _value in self._items)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __deepcopy__(self, _memo: dict[int, object]) -> "_FrozenJsonObject":
+        return self
+
+
+def _freeze_nested_value(value: JsonValue) -> object:
+    if isinstance(value, float) and not isfinite(value):
+        raise ValueError("JSON numbers must be finite")
     if isinstance(value, dict):
-        return MappingProxyType(
-            {key: _freeze_nested_value(item) for key, item in value.items()}
+        return _FrozenJsonObject(
+            tuple(
+                (key, _freeze_nested_value(item))
+                for key, item in value.items()
+            )
         )
     if isinstance(value, list):
         return tuple(_freeze_nested_value(item) for item in value)
     return value
 
 
-def _thaw_nested_value(value: Any) -> Any:
+def _thaw_nested_value(value: object) -> object:
     if isinstance(value, Mapping):
         return {
             key: _thaw_nested_value(item)
@@ -127,7 +155,7 @@ class EvidencePacket(_StrictContract):
     content: EvidenceContent
     score: float | None = Field(default=None, ge=0.0, le=1.0)
     access_context: EvidenceAccessContext
-    metadata: dict[str, Any] = Field(default_factory=dict, validate_default=True)
+    metadata: EvidenceMetadata = Field(default_factory=dict, validate_default=True)
     claim_key: str | None = None
     claim_value: str | None = None
     generated_by_llm: bool = False
@@ -145,7 +173,7 @@ class EvidencePacket(_StrictContract):
 
     @field_validator("content")
     @classmethod
-    def _validate_content(cls, value: EvidenceContent) -> EvidenceContent:
+    def _validate_content(cls, value: EvidenceContent) -> object:
         if isinstance(value, str):
             return _require_non_blank(value, "content")
         if not value:
@@ -154,11 +182,11 @@ class EvidencePacket(_StrictContract):
 
     @field_validator("metadata")
     @classmethod
-    def _freeze_metadata(cls, value: dict[str, Any]) -> dict[str, Any]:
+    def _freeze_metadata(cls, value: EvidenceMetadata) -> object:
         return _freeze_nested_value(value)
 
     @field_serializer("content", "metadata")
-    def _serialize_nested_fields(self, value: Any) -> Any:
+    def _serialize_nested_fields(self, value: object) -> object:
         return _thaw_nested_value(value)
 
     @field_validator("claim_key", "claim_value")
@@ -303,6 +331,7 @@ __all__ = [
     "CriticRequest",
     "EvidenceAccessContext",
     "EvidenceContent",
+    "EvidenceMetadata",
     "EvidencePacket",
     "ReviewAction",
     "RiskLevel",

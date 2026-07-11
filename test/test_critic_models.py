@@ -27,6 +27,22 @@ CRITIC_REASON_CODES = (
 )
 
 
+class _NonJsonValue:
+    pass
+
+
+INVALID_NESTED_JSON_FACTORIES = (
+    pytest.param(lambda: ({"mutable": []},), id="tuple"),
+    pytest.param(lambda: {"set-item"}, id="set"),
+    pytest.param(lambda: b"bytes", id="bytes"),
+    pytest.param(_NonJsonValue, id="arbitrary-object"),
+    pytest.param(lambda: {1: "non-string-key"}, id="non-string-key"),
+    pytest.param(lambda: float("nan"), id="nan"),
+    pytest.param(lambda: float("inf"), id="positive-inf"),
+    pytest.param(lambda: float("-inf"), id="negative-inf"),
+)
+
+
 def _models():
     return import_module("src.agents.knowledge.critic_models")
 
@@ -282,6 +298,82 @@ def test_evidence_packet_json_round_trip_preserves_object_and_array_shapes(conte
 
     assert isinstance(dumped["content"], type(content))
     assert dumped["content"] == content
+    assert restored.model_dump(mode="json") == dumped
+
+
+@pytest.mark.parametrize("field", ["content", "metadata"])
+@pytest.mark.parametrize("invalid_factory", INVALID_NESTED_JSON_FACTORIES)
+def test_evidence_packet_rejects_non_standard_nested_json_values(
+    field,
+    invalid_factory,
+):
+    nested_value = {"outer": [{"invalid": invalid_factory()}]}
+
+    with pytest.raises(ValidationError):
+        _packet(**{field: nested_value})
+
+
+def test_evidence_packet_and_critic_request_support_deep_model_copy():
+    models = _models()
+    packet = _packet(
+        content={"nodes": [{"id": "n-1", "labels": ["疾病"]}]},
+        metadata={"provenance": {"source_ids": ["graph-1"]}},
+    )
+    request = models.CriticRequest(
+        **_request_values(
+            evidence=[packet],
+            tool_attempts=[
+                models.ToolAttempt(
+                    tool_name="knowledge_search",
+                    status="evidence",
+                    permission="read",
+                    allowed_roles=("doctor",),
+                )
+            ],
+        )
+    )
+
+    packet_copy = packet.model_copy(deep=True)
+    request_copy = request.model_copy(deep=True)
+
+    assert packet_copy.model_dump(mode="json") == packet.model_dump(mode="json")
+    assert request_copy.model_dump(mode="json") == request.model_dump(mode="json")
+
+
+def test_full_critic_request_json_round_trip():
+    models = _models()
+    packet = _packet(
+        content={
+            "nodes": [
+                {
+                    "id": "n-1",
+                    "active": True,
+                    "score": 0.75,
+                    "optional": None,
+                    "aliases": ["疾病", "病症"],
+                }
+            ]
+        },
+        metadata={"provenance": {"source_ids": ["graph-1"]}},
+    )
+    request = models.CriticRequest(
+        **_request_values(
+            evidence=[packet],
+            tool_attempts=[
+                models.ToolAttempt(
+                    tool_name="knowledge_search",
+                    status="evidence",
+                    permission="read",
+                    allowed_roles=("doctor",),
+                    safety_code="SOURCE_ALLOWED",
+                )
+            ],
+        )
+    )
+
+    dumped = request.model_dump(mode="json")
+    restored = models.CriticRequest.model_validate_json(request.model_dump_json())
+
     assert restored.model_dump(mode="json") == dumped
 
 
