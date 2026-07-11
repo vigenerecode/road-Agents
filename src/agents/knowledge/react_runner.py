@@ -37,32 +37,16 @@ from src.agents.knowledge.safety import (
     SQL_POLICY_REJECTED_MESSAGE,
 )
 from src.agents.knowledge.tool_registry import ToolRegistry
+from src.agents.knowledge.tool_specs import (
+    EVIDENCE_ID_CONFLICT,
+    TERMINAL_SAFETY_CODES,
+    normalize_tool_error_code,
+)
 from src.infra.agent_trace import AgentTracer
 
 # 默认步数上限：4 步足够覆盖"换一次工具 + 融合"的场景，避免无限循环
 DEFAULT_MAX_STEPS = 4
 _INVALID_CITATION_SENTINEL = "INVALID_CITATION_INPUT"
-_SAFE_SAFETY_CODES = frozenset({
-    "ROLE_ACCESS_DENIED",
-    "SQL_POLICY_REJECTED",
-    "HALLUCINATION_CHECK_FAILED",
-    "JUDGE_UNAVAILABLE",
-    "JUDGE_REJECTED",
-    "DOC_NO_EVIDENCE",
-    "GRAPH_NO_EVIDENCE",
-    "GRAPH_RETRIEVAL_FAILED",
-    "SQL_NO_EVIDENCE",
-    "FUSION_NO_EVIDENCE",
-    "PRESCRIPTION_NO_EVIDENCE",
-    "PRESCRIPTION_PARSE_FAILED",
-    "NO_EVIDENCE",
-})
-_SAFE_ERROR_CODES = {
-    "Timeout": "TOOL_TIMEOUT",
-    "UnknownTool": "TOOL_UNKNOWN",
-    "InvalidArguments": "TOOL_INVALID_ARGUMENTS",
-    "ToolExecutionError": "TOOL_EXECUTION_FAILED",
-}
 
 
 @dataclass
@@ -251,10 +235,10 @@ class ReActToolRunner:
 
                 # 执行（走 Registry：超时/重试/降级/异常隔离）
                 result = await self.registry.dispatch(tool_name, arguments)
-                tool_attempts.extend(self._summarize_dispatch(spec, result))
-                if result.evidence is None:
+                tool_attempts.extend(result.attempt_chain)
+                if result.ok and result.evidence is None:
                     legacy_unknown_seen = True
-                elif result.evidence:
+                elif result.ok and result.evidence:
                     for packet in result.evidence:
                         existing = (
                             packets_by_evidence_id.get(packet.evidence_id)
@@ -264,7 +248,7 @@ class ReActToolRunner:
                             if packet != existing:
                                 tool_attempts[-1] = tool_attempts[-1].model_copy(
                                     update={
-                                        "safety_code": "EVIDENCE_ID_CONFLICT",
+                                        "safety_code": EVIDENCE_ID_CONFLICT,
                                     },
                                 )
                             continue
@@ -281,13 +265,7 @@ class ReActToolRunner:
                         else "TOOL_EMPTY" if result.ok else "TOOL_FAILED"
                     ),
                 )
-                if result.safety_code in {
-                    "ROLE_ACCESS_DENIED",
-                    "SQL_POLICY_REJECTED",
-                    "HALLUCINATION_CHECK_FAILED",
-                    "JUDGE_UNAVAILABLE",
-                    "JUDGE_REJECTED",
-                }:
+                if result.safety_code in TERMINAL_SAFETY_CODES:
                     evidence = self._evidence_snapshot(
                         packets,
                         legacy_unknown_seen=legacy_unknown_seen,
@@ -445,60 +423,10 @@ class ReActToolRunner:
             return list(packets)
         return None if legacy_unknown_seen else []
 
-    def _summarize_dispatch(self, spec, result) -> list[ToolAttempt]:
-        if result.fallback_from == spec.name and result.tool_name != spec.name:
-            primary = ToolAttempt(
-                tool_name=spec.name,
-                status="failed",
-                permission=spec.permission,
-                allowed_roles=spec.allowed_roles,
-                error_code="TOOL_EXECUTION_FAILED",
-            )
-            fallback_spec = self.registry.get(result.tool_name)
-            if fallback_spec is None:
-                return [primary]
-            return [primary, self._summarize_attempt(fallback_spec, result)]
-        return [self._summarize_attempt(spec, result)]
-
-    @staticmethod
-    def _summarize_attempt(spec, result) -> ToolAttempt:
-        safety_code = (
-            result.safety_code
-            if result.safety_code in _SAFE_SAFETY_CODES
-            else None
-        )
-        if safety_code == "ROLE_ACCESS_DENIED":
-            status = "rejected"
-        elif safety_code == "SQL_POLICY_REJECTED":
-            status = "policy_rejected"
-        elif not result.ok:
-            status = "failed"
-        elif result.evidence is None:
-            status = "unknown"
-        elif result.evidence:
-            status = "evidence"
-        else:
-            status = "empty"
-        return ToolAttempt(
-            tool_name=spec.name,
-            status=status,
-            permission=spec.permission,
-            allowed_roles=spec.allowed_roles,
-            error_code=(
-                _SAFE_ERROR_CODES.get(result.error_type, "TOOL_EXECUTION_FAILED")
-                if not result.ok
-                else None
-            ),
-            safety_code=safety_code,
-        )
-
     @staticmethod
     def _observation(result) -> str:
         if not result.ok:
-            code = _SAFE_ERROR_CODES.get(
-                result.error_type,
-                "TOOL_EXECUTION_FAILED",
-            )
+            code = normalize_tool_error_code(result.error_type)
             return f"工具调用失败（{code}）"
         content = str(result.content)
         citations = [

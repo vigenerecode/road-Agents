@@ -165,6 +165,44 @@ async def test_fusion_ungrounded_draft_is_blocked(monkeypatch):
     assert "999mg" not in payload.content
 
 
+async def test_fusion_default_ungrounded_code_is_canonical_judge_rejected(
+    monkeypatch,
+):
+    async def fake_docs(*_args, **_kwargs):
+        return [{
+            "id": "doc-1",
+            "doc_name": "guide",
+            "page_number": 1,
+            "text": "仅为测试证据",
+        }]
+
+    async def fake_graph(*_args, **_kwargs):
+        return []
+
+    async def fake_check(*_args, **_kwargs):
+        return {
+            "is_grounded": False,
+            "unsupported_claims": ["unsupported"],
+            "confidence": 0.0,
+            "error_code": "UNTRUSTED_JUDGE_DETAIL",
+        }
+
+    monkeypatch.setattr(fusion, "search_docs_raw", fake_docs)
+    monkeypatch.setattr(fusion, "search_graph_raw", fake_graph)
+    monkeypatch.setattr(fusion, "check_hallucination", fake_check)
+
+    payload = await fusion.multi_channel_search_with_evidence(
+        question="怎么用药",
+        llm=UnsafeDraftLLM(),
+        embedding_model=FakeEmbeddings(),
+        vector_store=object(),
+        neo4j_driver=object(),
+    )
+
+    assert payload.evidence == []
+    assert payload.safety_code == "JUDGE_REJECTED"
+
+
 async def test_fusion_all_failed_is_explicit_zero_evidence(monkeypatch):
     async def fail(*_args, **_kwargs):
         raise RuntimeError("dependency unavailable")

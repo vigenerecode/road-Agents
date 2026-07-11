@@ -17,7 +17,11 @@ from __future__ import annotations
 from loguru import logger
 
 from src.agents.knowledge.tool_executor import ToolExecutor
-from src.agents.knowledge.tool_specs import ToolResult, ToolSpec
+from src.agents.knowledge.tool_specs import (
+    ToolResult,
+    ToolSpec,
+    build_tool_attempt,
+)
 
 
 class ToolRegistry:
@@ -62,8 +66,9 @@ class ToolRegistry:
             )
 
         result = await self._executor.execute(spec, arguments)
+        attempt_chain = [build_tool_attempt(spec, result)]
         if result.ok:
-            return result
+            return result.with_attempt_chain(attempt_chain)
 
         # 主工具失败，尝试白名单降级（只走一层，降级工具本身失败不再继续降级）
         for fb_name in spec.fallback_tools:
@@ -73,9 +78,10 @@ class ToolRegistry:
                 continue
             logger.info(f"工具 {name} 失败，降级到 {fb_name}")
             fb_result = await self._executor.execute(fb_spec, arguments)
+            attempt_chain.append(build_tool_attempt(fb_spec, fb_result))
             if fb_result.ok:
                 fb_result.fallback_from = name
-                return fb_result
+                return fb_result.with_attempt_chain(attempt_chain)
 
         # 主工具与所有降级都失败，返回主工具的失败结果
-        return result
+        return result.with_attempt_chain(attempt_chain)

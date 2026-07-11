@@ -19,12 +19,15 @@ from src.agents.knowledge.evidence_adapters import (
 from src.agents.knowledge.hallucination_check import check_hallucination
 from src.agents.knowledge.safety import INSUFFICIENT_EVIDENCE_MESSAGE
 from src.agents.knowledge.tool_access import OPERATION_ROLES
-from src.agents.knowledge.tool_specs import ToolPayload
+from src.agents.knowledge.tool_specs import (
+    HALLUCINATION_CHECK_FAILED,
+    ROLE_ACCESS_DENIED,
+    ToolPayload,
+    canonicalize_judge_failure_code,
+)
 from src.infra.vector_store import ChromaVectorStore
 
 import json
-
-ROLE_ACCESS_DENIED = "ROLE_ACCESS_DENIED"
 
 # 默认开启两路并行查询：doc_rag + graph_rag
 async def multi_channel_search_with_evidence(
@@ -153,14 +156,14 @@ async def multi_channel_search_with_evidence(
         return ToolPayload(
             content=INSUFFICIENT_EVIDENCE_MESSAGE,
             evidence=[],
-            safety_code="HALLUCINATION_CHECK_FAILED",
+            safety_code=HALLUCINATION_CHECK_FAILED,
         )
     if not hal_result["is_grounded"]:
         return ToolPayload(
             content=INSUFFICIENT_EVIDENCE_MESSAGE,
             evidence=[],
-            safety_code=(
-                hal_result.get("error_code") or "HALLUCINATION_REJECTED"
+            safety_code=canonicalize_judge_failure_code(
+                hal_result.get("error_code")
             ),
         )
 

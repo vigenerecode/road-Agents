@@ -455,7 +455,12 @@ async def test_conflicting_packet_identity_is_not_silently_deduplicated(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "safety_code",
-    ["SQL_POLICY_REJECTED", "HALLUCINATION_CHECK_FAILED", "JUDGE_REJECTED"],
+    [
+        "SQL_POLICY_REJECTED",
+        "HALLUCINATION_CHECK_FAILED",
+        "JUDGE_REJECTED",
+        "HALLUCINATION_REJECTED",
+    ],
 )
 async def test_non_bypassable_safety_rejection_terminates_immediately(
     tmp_path, safety_code,
@@ -496,6 +501,92 @@ async def test_non_bypassable_safety_rejection_terminates_immediately(
     assert dispatches["n"] == 1
     assert runner.llm.calls == 1
     assert result.gate_action == "safe_fallback"
+    assert result.tool_attempts[0].safety_code == (
+        "JUDGE_REJECTED"
+        if safety_code == "HALLUCINATION_REJECTED"
+        else safety_code
+    )
+
+
+@pytest.mark.asyncio
+async def test_all_failed_fallback_chain_is_not_legacy_unknown_or_untried(tmp_path):
+    async def fail(_args):
+        raise RuntimeError("private failure")
+
+    registry = _registry_with(
+        fail,
+        name="primary",
+        fallback_tools=("fallback_one", "fallback_two"),
+    )
+    registry.register(ToolSpec(
+        name="fallback_one",
+        description="fallback one",
+        handler=fail,
+    ))
+    registry.register(ToolSpec(
+        name="fallback_two",
+        description="fallback two",
+        handler=fail,
+    ))
+    llm = FakeLLM([
+        _tool_call("primary"),
+        _final("无依据回答"),
+        _tool_call("fallback_one"),
+    ])
+    runner = ReActToolRunner(
+        llm,
+        registry,
+        max_steps=3,
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("糖尿病是什么？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.evidence == []
+    assert llm.calls == 2
+    assert [attempt.tool_name for attempt in result.tool_attempts] == [
+        "primary",
+        "fallback_one",
+        "fallback_two",
+    ]
+    decision = runner.review_force_summary_candidate(
+        question="糖尿病是什么？",
+        draft_answer="无依据回答",
+        citation_ids=[],
+        evidence=result.evidence,
+        tool_attempts=list(result.tool_attempts),
+        steps_remaining=1,
+        retrieval_retry_used=False,
+    )
+    assert decision.action == "safe_fallback"
+    assert decision.reason_code == "tool_failure"
+
+
+@pytest.mark.asyncio
+async def test_single_failed_dispatch_is_explicit_empty_and_tool_failure(tmp_path):
+    async def fail(_args):
+        raise RuntimeError("private failure")
+
+    runner = ReActToolRunner(
+        FakeLLM([_tool_call("doc_rag_search"), _final("无依据回答")]),
+        _registry_with(fail),
+        tracer=_tracer_in(tmp_path),
+    )
+    result = await runner.run("糖尿病是什么？")
+
+    assert result.evidence == []
+    assert result.tool_attempts[0].status == "failed"
+    decision = runner.review_force_summary_candidate(
+        question="糖尿病是什么？",
+        draft_answer="无依据回答",
+        citation_ids=[],
+        evidence=result.evidence,
+        tool_attempts=list(result.tool_attempts),
+        steps_remaining=0,
+        retrieval_retry_used=False,
+    )
+    assert decision.reason_code == "tool_failure"
 
 
 @pytest.mark.asyncio

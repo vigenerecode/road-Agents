@@ -458,7 +458,7 @@ async def test_fusion_unions_real_packets_and_discards_them_on_judge_rejection(
     )
     assert rejected_payload.content == INSUFFICIENT_EVIDENCE_MESSAGE
     assert rejected_payload.evidence == []
-    assert rejected_payload.safety_code == "HALLUCINATION_REJECTED"
+    assert rejected_payload.safety_code == "JUDGE_REJECTED"
 
 
 async def test_prescription_packets_only_use_raw_hits_conflicts_and_rules(monkeypatch):

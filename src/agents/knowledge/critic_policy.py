@@ -17,6 +17,12 @@ from src.agents.knowledge.critic_models import (
     ReviewAction,
     RiskLevel,
 )
+from src.agents.knowledge.tool_specs import (
+    EVIDENCE_ID_CONFLICT,
+    JUDGE_FAILURE_CODES,
+    ROLE_ACCESS_DENIED,
+    SQL_POLICY_REJECTED,
+)
 
 _LOW_RISK_PHRASES = frozenset({
     "你好",
@@ -38,22 +44,33 @@ _LOW_RISK_PHRASES = frozenset({
 })
 _HIGH_RISK_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     r"(吃|服|用|注射).{0,12}(多少|几片|几粒|几毫克|mg|剂量)",
+    r"(吃|服|服用|用|使用|注射).{0,8}(几次|多少次)",
     r"(一次|每天|每日|每次).{0,12}(多少|几片|几粒|mg|毫克)",
+    r"(怎么|如何|怎样|该怎么).{0,4}(吃|服|服用|用|使用|注射)",
+    r"(吃|服|服用|用|使用|注射)\s*[0-9一二两三四五六七八九十半]+\s*(片|粒|毫克|克|mg|g|ml|次|单位|滴)",
     r"(停|停止|停掉|换|更换|调整|加量|减量).{0,8}(药|用药|剂量|治疗)",
+    r"(停用|停药|停止服用|断药|换成|改成|换药|更换药|改药)",
+    r"(能|可以|该|要不要|是否).{0,4}(停|停用|停止|断).{1,20}(吗|么|可以|行)",
+    r"(药|片|胶囊).{0,8}(要不要|是否|能不能|该不该)?(停|停用|停止|断)",
     r"(药物|用药|药).{0,8}(相互作用|冲突|一起吃|同服|配伍)",
     r"(相互作用|一起吃|同服|配伍禁忌|药物冲突)",
     r"(过敏|怀孕|孕妇|哺乳|儿童|孩子|婴儿|老人|老年)",
     r"(胸痛|呼吸困难|昏迷|抽搐|大出血|严重过敏|休克|自杀)",
     r"(处方|治疗方案|用药方案|诊断|手术).{0,8}(决定|建议|选择|调整|制定)",
     r"(开药|开处方|直接治疗|替我决定治疗)",
-    r"(dose|dosage|stop|switch|interaction|allergy|pregnan|child|elderly|emergency)",
+    r"(要不要|是否|该不该|能不能).{0,8}(手术|治疗|化疗|放疗|开药|用药)",
+    r"\bhow\s+many\s+(tablets?|pills?|capsules?|drops?)\b",
+    r"\b(take|use|inject)\s+\d+(?:\.\d+)?\s*(mg|g|ml|tablets?|pills?|capsules?|units?)\b",
+    r"\b(can|may|should|could)\s+i\s+(stop|discontinue|quit|hold)\b",
+    r"\bis\s+it\s+(okay|safe)\s+to\s+(stop|discontinue|quit|hold)\b",
+    r"\b(stop|discontinue|quit|hold)\s+(taking\s+)?(my\s+)?(medication|medicine|drug|metformin|aspirin|warfarin)\b",
+    r"\b(change|switch)\s+from\b.{1,40}\bto\b",
+    r"\b(can|may|should)\s+i\s+(change|switch)\b",
+    r"\bshould\s+i\s+(take|use|start|stop|discontinue|change|switch|choose)\b",
+    r"\b(chest\s+pain|shortness\s+of\s+breath|difficulty\s+breathing|trouble\s+breathing|faint(?:ed|ing)?|syncope|passed\s+out|seizure|convulsion|severe\s+bleeding|bleeding\s+heavily|hemorrhage|suicidal\s+(?:thoughts?|ideation)|thinking\s+about\s+suicide|kill\s+myself)\b",
+    r"(dose|dosage|interaction|allergy|pregnan|child|elderly|emergency)",
 ))
 _CLINICAL_ROLES = frozenset({"doctor", "clinician", "pharmacist"})
-_JUDGE_FAILURE_CODES = frozenset({
-    "HALLUCINATION_CHECK_FAILED",
-    "JUDGE_UNAVAILABLE",
-    "JUDGE_REJECTED",
-})
 _RISK_ORDER = {"low": 0, "medium": 1, "high": 2}
 
 
@@ -68,10 +85,10 @@ def _normalized_phrase(value: str) -> str:
 
 def classify_risk(question: str) -> RiskLevel:
     """以小型显式低风险白名单和高风险模式做 fail-closed 分类。"""
-    normalized = _normalized_phrase(question)
-    if normalized in _LOW_RISK_PHRASES:
+    normalized = unicodedata.normalize("NFKC", question).casefold()
+    if _normalized_phrase(normalized) in _LOW_RISK_PHRASES:
         return "low"
-    if any(pattern.search(question) for pattern in _HIGH_RISK_PATTERNS):
+    if any(pattern.search(normalized) for pattern in _HIGH_RISK_PATTERNS):
         return "high"
     return "medium"
 
@@ -118,7 +135,7 @@ def _is_reliable(packet: EvidencePacket, role: str) -> bool:
 
 def _has_role_violation(request: CriticRequest) -> bool:
     for attempt in request.tool_attempts:
-        if attempt.safety_code == "ROLE_ACCESS_DENIED":
+        if attempt.safety_code == ROLE_ACCESS_DENIED:
             return True
         if attempt.allowed_roles is not None and request.role not in attempt.allowed_roles:
             return True
@@ -189,15 +206,15 @@ def review_critic_request(request: CriticRequest) -> CriticDecision:
         for attempt in request.tool_attempts
         if attempt.safety_code is not None
     }
-    if "SQL_POLICY_REJECTED" in safety_codes:
+    if SQL_POLICY_REJECTED in safety_codes:
         return _decision(
             "safe_fallback", risk=risk, reason_code="sql_policy_rejected"
         )
-    if safety_codes & _JUDGE_FAILURE_CODES:
+    if safety_codes & JUDGE_FAILURE_CODES:
         return _decision(
             "safe_fallback", risk=risk, reason_code="judge_unavailable"
         )
-    if "EVIDENCE_ID_CONFLICT" in safety_codes:
+    if EVIDENCE_ID_CONFLICT in safety_codes:
         return _decision(
             "human_review", risk=risk, reason_code="source_conflict"
         )

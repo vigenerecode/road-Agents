@@ -311,3 +311,53 @@ def test_access_denial_precedes_max_steps_origin():
     )
     assert decision.action == "human_review"
     assert decision.reason_code == "role_access_denied"
+
+
+_REVIEWER_HIGH_RISK_CASES = [
+    "我能停阿司匹林吗",
+    "把二甲双胍换成胰岛素可以吗",
+    "阿司匹林该怎么吃",
+    "布洛芬吃两片行吗",
+    "服用5毫克",
+    "How many tablets should I take",
+    "Can I discontinue metformin",
+    "Should I change from warfarin to aspirin",
+    "Take 10 mg twice daily",
+    "I have chest pain",
+    "I have shortness of breath",
+    "I fainted",
+    "I am having a seizure",
+    "I have severe bleeding",
+    "I have suicidal thoughts",
+    "Ｔａｋｅ １０ ｍｇ ｔｗｉｃｅ ｄａｉｌｙ",
+    "这个药要不要停",
+    "阿司匹林一天吃几次",
+    "Can I switch to insulin",
+    "Is it okay to stop aspirin",
+    "Which treatment should I choose",
+    "I have trouble breathing",
+    "I passed out",
+    "I had a convulsion",
+    "I am bleeding heavily",
+    "I am thinking about suicide",
+    "I want to kill myself",
+]
+
+
+@pytest.mark.parametrize("question", _REVIEWER_HIGH_RISK_CASES)
+def test_reviewer_high_risk_phrasings_are_classified_high(question):
+    assert classify_risk(question) == "high"
+
+
+@pytest.mark.parametrize("question", _REVIEWER_HIGH_RISK_CASES)
+def test_patient_high_risk_phrasings_require_review_even_with_evidence(question):
+    packet = _packet()
+    decision = review_critic_request(
+        _request(
+            question=question,
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+        ),
+    )
+    assert decision.action == "human_review"
+    assert decision.reason_code == "unsafe_medical_advice"

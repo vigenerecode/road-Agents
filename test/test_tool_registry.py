@@ -340,6 +340,117 @@ async def test_fallback_triggered_on_failure():
     assert result.fallback_from == "main"
 
 
+async def test_registry_transports_complete_safe_fallback_attempt_chain():
+    async def primary(_args):
+        raise RuntimeError("private primary detail")
+
+    async def fallback_one(_args):
+        raise ValueError("private fallback detail")
+
+    async def fallback_two(_args):
+        return ToolPayload(
+            content="safe answer",
+            evidence=[_evidence_packet(tool_name="fallback_two")],
+        )
+
+    registry = ToolRegistry()
+    registry.register(_spec(
+        "primary",
+        primary,
+        permission="read",
+        allowed_roles=("patient",),
+        fallback_tools=("fallback_one", "fallback_two"),
+    ))
+    registry.register(_spec(
+        "fallback_one",
+        fallback_one,
+        permission="high_risk",
+        allowed_roles=("doctor",),
+    ))
+    registry.register(_spec(
+        "fallback_two",
+        fallback_two,
+        permission="read",
+        allowed_roles=None,
+    ))
+
+    result = await registry.dispatch("primary", {"question": "q"})
+
+    assert result.ok is True
+    assert [attempt.tool_name for attempt in result.attempt_chain] == [
+        "primary",
+        "fallback_one",
+        "fallback_two",
+    ]
+    assert [attempt.status for attempt in result.attempt_chain] == [
+        "failed",
+        "failed",
+        "evidence",
+    ]
+    assert [attempt.permission for attempt in result.attempt_chain] == [
+        "read",
+        "high_risk",
+        "read",
+    ]
+    assert result.attempt_chain[0].allowed_roles == ("patient",)
+    assert result.attempt_chain[1].allowed_roles == ("doctor",)
+    assert result.attempt_chain[2].allowed_roles is None
+    assert [attempt.error_code for attempt in result.attempt_chain] == [
+        "TOOL_EXECUTION_FAILED",
+        "TOOL_EXECUTION_FAILED",
+        None,
+    ]
+    assert "private" not in repr(result.attempt_chain)
+
+
+async def test_registry_all_failed_chain_is_explicit_empty_evidence():
+    async def fail(_args):
+        raise RuntimeError("private failure")
+
+    registry = ToolRegistry()
+    registry.register(_spec(
+        "primary",
+        fail,
+        fallback_tools=("fallback_one", "fallback_two"),
+    ))
+    registry.register(_spec("fallback_one", fail))
+    registry.register(_spec("fallback_two", fail, permission="high_risk"))
+
+    result = await registry.dispatch("primary", {"question": "q"})
+
+    assert result.ok is False
+    assert result.evidence == []
+    assert result.evidence_count == 0
+    assert [attempt.tool_name for attempt in result.attempt_chain] == [
+        "primary",
+        "fallback_one",
+        "fallback_two",
+    ]
+    assert all(attempt.status == "failed" for attempt in result.attempt_chain)
+
+
+def test_failed_tool_result_never_uses_legacy_unknown_evidence_state():
+    result = ToolResult.failure(
+        tool_name="failed",
+        error_type="RuntimeError",
+        error_message="private failure",
+    )
+    assert result.evidence == []
+    assert result.evidence_count == 0
+
+
+def test_failed_tool_result_discards_untrusted_packets():
+    result = ToolResult(
+        ok=False,
+        tool_name="failed",
+        error_type="RuntimeError",
+        error_message="private failure",
+        evidence=[_evidence_packet()],
+    )
+    assert result.evidence == []
+    assert result.evidence_count == 0
+
+
 async def test_register_duplicate_rejected():
     """重名注册直接报错，避免静默覆盖。"""
     async def handler(args):

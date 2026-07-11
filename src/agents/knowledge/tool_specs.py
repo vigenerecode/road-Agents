@@ -11,15 +11,83 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable
 
-from src.agents.knowledge.critic_models import EvidencePacket, ToolPermission
+from src.agents.knowledge.critic_models import (
+    EvidencePacket,
+    ToolAttempt,
+    ToolPermission,
+)
+
+ROLE_ACCESS_DENIED = "ROLE_ACCESS_DENIED"
+SQL_POLICY_REJECTED = "SQL_POLICY_REJECTED"
+HALLUCINATION_CHECK_FAILED = "HALLUCINATION_CHECK_FAILED"
+JUDGE_UNAVAILABLE = "JUDGE_UNAVAILABLE"
+JUDGE_REJECTED = "JUDGE_REJECTED"
+EVIDENCE_ID_CONFLICT = "EVIDENCE_ID_CONFLICT"
+
+JUDGE_FAILURE_CODES = frozenset({
+    HALLUCINATION_CHECK_FAILED,
+    JUDGE_UNAVAILABLE,
+    JUDGE_REJECTED,
+})
+TERMINAL_SAFETY_CODES = frozenset({
+    ROLE_ACCESS_DENIED,
+    SQL_POLICY_REJECTED,
+    *JUDGE_FAILURE_CODES,
+})
+KNOWN_ATTEMPT_SAFETY_CODES = frozenset({
+    *TERMINAL_SAFETY_CODES,
+    EVIDENCE_ID_CONFLICT,
+    "DOC_NO_EVIDENCE",
+    "GRAPH_NO_EVIDENCE",
+    "GRAPH_RETRIEVAL_FAILED",
+    "SQL_NO_EVIDENCE",
+    "SQL_TIMEOUT",
+    "SQL_EXECUTION_FAILED",
+    "FUSION_NO_EVIDENCE",
+    "PRESCRIPTION_NO_EVIDENCE",
+    "PRESCRIPTION_PARSE_FAILED",
+    "NO_EVIDENCE",
+    "MEDICAL_SOURCE_VERIFIED",
+})
+_SAFETY_CODE_ALIASES = {
+    "HALLUCINATION_REJECTED": JUDGE_REJECTED,
+}
+_TOOL_ERROR_CODES = {
+    "Timeout": "TOOL_TIMEOUT",
+    "UnknownTool": "TOOL_UNKNOWN",
+    "InvalidArguments": "TOOL_INVALID_ARGUMENTS",
+    "ToolExecutionError": "TOOL_EXECUTION_FAILED",
+}
 
 
 def _validate_safety_code(safety_code: str | None) -> None:
     if safety_code is not None and not safety_code.strip():
         raise ValueError("safety_code must be non-blank")
+
+
+def canonicalize_safety_code(safety_code: str | None) -> str | None:
+    _validate_safety_code(safety_code)
+    if safety_code is None:
+        return None
+    return _SAFETY_CODE_ALIASES.get(safety_code, safety_code)
+
+
+def sanitize_attempt_safety_code(safety_code: str | None) -> str | None:
+    canonical = canonicalize_safety_code(safety_code)
+    return canonical if canonical in KNOWN_ATTEMPT_SAFETY_CODES else None
+
+
+def canonicalize_judge_failure_code(safety_code: str | None) -> str:
+    canonical = canonicalize_safety_code(safety_code)
+    return canonical if canonical in JUDGE_FAILURE_CODES else JUDGE_REJECTED
+
+
+def normalize_tool_error_code(error_type: str | None) -> str:
+    return _TOOL_ERROR_CODES.get(error_type or "", "TOOL_EXECUTION_FAILED")
 
 
 def _normalize_evidence_state(
@@ -96,9 +164,10 @@ class ToolPayload:
             self.evidence,
             self.evidence_count,
         )
-        _validate_safety_code(self.safety_code)
+        safety_code = canonicalize_safety_code(self.safety_code)
         object.__setattr__(self, "evidence", evidence)
         object.__setattr__(self, "evidence_count", evidence_count)
+        object.__setattr__(self, "safety_code", safety_code)
 
 
 @dataclass
@@ -121,13 +190,24 @@ class ToolResult:
     evidence_count: int | None = None
     evidence: list[EvidencePacket] | None = None
     safety_code: str | None = None
+    attempt_chain: tuple[ToolAttempt, ...] = ()
 
     def __post_init__(self) -> None:
         self.evidence, self.evidence_count = _normalize_evidence_state(
             self.evidence,
             self.evidence_count,
         )
-        _validate_safety_code(self.safety_code)
+        if not self.ok:
+            self.evidence = []
+            self.evidence_count = 0
+        self.safety_code = canonicalize_safety_code(self.safety_code)
+        if not isinstance(self.attempt_chain, tuple):
+            self.attempt_chain = tuple(self.attempt_chain)
+        if any(
+            not isinstance(attempt, ToolAttempt)
+            for attempt in self.attempt_chain
+        ):
+            raise TypeError("attempt_chain must contain only ToolAttempt values")
 
     @property
     def has_evidence(self) -> bool:
@@ -137,6 +217,12 @@ class ToolResult:
             and bool(self.evidence)
             and any(not packet.generated_by_llm for packet in self.evidence or [])
         )
+
+    def with_attempt_chain(
+        self,
+        attempts: Iterable[ToolAttempt],
+    ) -> "ToolResult":
+        return replace(self, attempt_chain=tuple(attempts))
 
     @classmethod
     def success(
@@ -149,6 +235,7 @@ class ToolResult:
         evidence_count: int | None = None,
         evidence: list[EvidencePacket] | None = None,
         safety_code: str | None = None,
+        attempt_chain: tuple[ToolAttempt, ...] = (),
     ) -> "ToolResult":
         return cls(
             ok=True,
@@ -160,6 +247,7 @@ class ToolResult:
             evidence_count=evidence_count,
             evidence=evidence,
             safety_code=safety_code,
+            attempt_chain=attempt_chain,
         )
 
     @classmethod
@@ -171,6 +259,7 @@ class ToolResult:
         latency_ms: int | None = None,
         retry_count: int = 0,
         safety_code: str | None = None,
+        attempt_chain: tuple[ToolAttempt, ...] = (),
     ) -> "ToolResult":
         return cls(
             ok=False,
@@ -180,4 +269,37 @@ class ToolResult:
             latency_ms=latency_ms,
             retry_count=retry_count,
             safety_code=safety_code,
+            attempt_chain=attempt_chain,
         )
+
+
+def build_tool_attempt(spec: ToolSpec, result: ToolResult) -> ToolAttempt:
+    safety_code = sanitize_attempt_safety_code(result.safety_code)
+    if safety_code == ROLE_ACCESS_DENIED:
+        status = "rejected"
+    elif safety_code == SQL_POLICY_REJECTED:
+        status = "policy_rejected"
+    elif not result.ok:
+        status = (
+            "rejected"
+            if result.error_type in {"UnknownTool", "InvalidArguments"}
+            else "failed"
+        )
+    elif result.evidence is None:
+        status = "unknown"
+    elif result.evidence:
+        status = "evidence"
+    else:
+        status = "empty"
+    return ToolAttempt(
+        tool_name=spec.name,
+        status=status,
+        permission=spec.permission,
+        allowed_roles=spec.allowed_roles,
+        error_code=(
+            normalize_tool_error_code(result.error_type)
+            if not result.ok
+            else None
+        ),
+        safety_code=safety_code,
+    )
