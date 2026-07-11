@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Mapping
 from datetime import date, datetime, time
 from decimal import Decimal
 from enum import Enum
 from hashlib import sha256
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from src.agents.knowledge.critic_models import (
@@ -27,6 +29,18 @@ _DOCUMENT_METADATA_KEYS = {
     "page_number": "page_number",
     "doc_type": "doc_type",
 }
+_DOCUMENT_IDENTITY_KEYS = (
+    "document_id",
+    "chunk_id",
+    "id",
+    "title",
+    "doc_name",
+    "source",
+)
+_SENSITIVE_SOURCE_TERM = re.compile(
+    r"(?i)(?:token|password|passwd|secret|signature|credential|x-amz-[a-z0-9-]+)"
+)
+_USERINFO = re.compile(r"^[^/@\s:]+:[^/@\s]+@")
 
 
 class _UnsupportedEvidenceValue(TypeError):
@@ -110,11 +124,24 @@ def _packet_ids(source_type: str, identity: Any) -> tuple[str, str, str]:
 def _safe_basename(value: Any) -> str:
     if not isinstance(value, str):
         return "未知文档"
-    text = value.strip().replace("\\", "/")
+    raw = value.strip()
+    text = raw.replace("\\", "/")
     if not text:
         return "未知文档"
-    text = text.split("?", 1)[0].split("#", 1)[0].rstrip("/")
-    return text.rsplit("/", 1)[-1] or "未知文档"
+    if "://" in text or text.startswith("//"):
+        parsed = urlsplit(text)
+        text = parsed.path
+    else:
+        text = text.split("?", 1)[0].split("#", 1)[0]
+    text = text.rstrip("/")
+    candidate = text.rsplit("/", 1)[-1]
+    if (
+        not candidate
+        or _USERINFO.search(candidate)
+        or _SENSITIVE_SOURCE_TERM.search(candidate)
+    ):
+        return "未知文档"
+    return candidate
 
 
 def _safe_metadata_value(value: Any) -> Any | None:
@@ -124,7 +151,15 @@ def _safe_metadata_value(value: Any) -> Any | None:
         return None
     if isinstance(safe, str):
         lowered = safe.lower()
-        if "\\" in safe or "/" in safe or "://" in lowered:
+        if (
+            "\\" in safe
+            or "/" in safe
+            or "://" in lowered
+            or "?" in safe
+            or "#" in safe
+            or _USERINFO.search(safe)
+            or _SENSITIVE_SOURCE_TERM.search(safe)
+        ):
             return None
     return safe
 
@@ -149,9 +184,36 @@ def document_source_label(hit: Mapping[str, Any]) -> str:
         hit.get("title") or hit.get("doc_name") or hit.get("source") or ""
     )
     page = hit.get("page_number")
-    if not isinstance(page, (int, str)) or isinstance(page, bool):
+    safe_page = _safe_metadata_value(page)
+    if (
+        not isinstance(safe_page, (int, str))
+        or isinstance(safe_page, bool)
+    ):
         return name
-    return f"{name}，第{page}页" if page != "" else name
+    return f"{name}，第{safe_page}页" if safe_page != "" else name
+
+
+def _document_identity(
+    hit: Mapping[str, Any],
+    *,
+    label: str,
+    metadata: Mapping[str, Any],
+    text: str,
+) -> Any:
+    if hit.get("id") not in (None, ""):
+        return {"chroma_id": _json_safe(hit["id"])}
+
+    raw_sources = {
+        key: _json_safe(hit[key])
+        for key in _DOCUMENT_IDENTITY_KEYS
+        if key in hit and hit[key] not in (None, "")
+    }
+    return {
+        "raw_sources": raw_sources,
+        "label": label,
+        "metadata": metadata,
+        "text": text,
+    }
 
 
 def _score(hit: Mapping[str, Any]) -> float | None:
@@ -184,15 +246,12 @@ def document_hits_to_packets(
         try:
             metadata = _document_metadata(hit)
             label = document_source_label(hit)
-            identity: Any
-            if hit.get("id") not in (None, ""):
-                identity = {"chroma_id": _json_safe(hit["id"])}
-            else:
-                identity = {
-                    "label": label,
-                    "metadata": metadata,
-                    "text": text,
-                }
+            identity = _document_identity(
+                hit,
+                label=label,
+                metadata=metadata,
+                text=text,
+            )
             evidence_id, source_id, citation_id = _packet_ids(
                 "document", identity,
             )

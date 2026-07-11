@@ -19,6 +19,7 @@ from src.agents.knowledge.critic_models import (
     EvidencePacket,
     ToolAttempt,
     ToolPermission,
+    _FrozenList,
 )
 
 ROLE_ACCESS_DENIED = "ROLE_ACCESS_DENIED"
@@ -102,10 +103,10 @@ def _normalize_evidence_state(
 
     if evidence is None:
         if evidence_count == 0:
-            return [], 0
+            return _FrozenList(()), 0
         return None, evidence_count
 
-    if not isinstance(evidence, list):
+    if not isinstance(evidence, (list, _FrozenList)):
         raise TypeError("evidence must be a list of EvidencePacket or None")
     if any(not isinstance(packet, EvidencePacket) for packet in evidence):
         raise TypeError("evidence must contain only EvidencePacket instances")
@@ -113,7 +114,7 @@ def _normalize_evidence_state(
     packet_count = len(evidence)
     if evidence_count is not None and evidence_count != packet_count:
         raise ValueError("evidence_count must match the evidence packet count")
-    return evidence, packet_count
+    return _FrozenList(evidence), packet_count
 
 
 @dataclass
@@ -170,7 +171,7 @@ class ToolPayload:
         object.__setattr__(self, "safety_code", safety_code)
 
 
-@dataclass
+@dataclass(frozen=True)
 class ToolResult:
     """所有工具执行后的统一返回结构。
 
@@ -193,21 +194,28 @@ class ToolResult:
     attempt_chain: tuple[ToolAttempt, ...] = ()
 
     def __post_init__(self) -> None:
-        self.evidence, self.evidence_count = _normalize_evidence_state(
+        evidence, evidence_count = _normalize_evidence_state(
             self.evidence,
             self.evidence_count,
         )
         if not self.ok:
-            self.evidence = []
-            self.evidence_count = 0
-        self.safety_code = canonicalize_safety_code(self.safety_code)
-        if not isinstance(self.attempt_chain, tuple):
-            self.attempt_chain = tuple(self.attempt_chain)
+            evidence = _FrozenList(())
+            evidence_count = 0
+        safety_code = canonicalize_safety_code(self.safety_code)
+        attempt_chain = (
+            self.attempt_chain
+            if isinstance(self.attempt_chain, tuple)
+            else tuple(self.attempt_chain)
+        )
         if any(
             not isinstance(attempt, ToolAttempt)
-            for attempt in self.attempt_chain
+            for attempt in attempt_chain
         ):
             raise TypeError("attempt_chain must contain only ToolAttempt values")
+        object.__setattr__(self, "evidence", evidence)
+        object.__setattr__(self, "evidence_count", evidence_count)
+        object.__setattr__(self, "safety_code", safety_code)
+        object.__setattr__(self, "attempt_chain", attempt_chain)
 
     @property
     def has_evidence(self) -> bool:

@@ -716,6 +716,84 @@ def test_critic_request_preserves_unknown_empty_and_structured_evidence_states()
     assert structured.evidence[0] is packet
 
 
+def test_critic_request_collection_fields_are_immutable_snapshots():
+    models = _models()
+    packet = _packet()
+    attempt = models.ToolAttempt(
+        tool_name="knowledge_search",
+        status="evidence",
+        permission="read",
+        allowed_roles=("doctor",),
+    )
+    evidence = [packet]
+    citation_ids = ["cit-1"]
+    tool_attempts = [attempt]
+    available_tools = ["knowledge_search"]
+    request = models.CriticRequest(
+        **_request_values(
+            evidence=evidence,
+            citation_ids=citation_ids,
+            tool_attempts=tool_attempts,
+            available_tools=available_tools,
+        )
+    )
+
+    evidence.clear()
+    citation_ids.append("cit-external")
+    tool_attempts.clear()
+    available_tools[0] = "external_rewrite"
+
+    assert request.evidence == [packet]
+    assert request.citation_ids == ["cit-1"]
+    assert request.tool_attempts == [attempt]
+    assert request.available_tools == ["knowledge_search"]
+    assert list(request.evidence) == [packet]
+
+    for values in (
+        request.evidence,
+        request.citation_ids,
+        request.tool_attempts,
+        request.available_tools,
+    ):
+        with pytest.raises((AttributeError, TypeError)):
+            values.append("bypass")
+        with pytest.raises(TypeError):
+            values[0] = "bypass"
+        with pytest.raises(TypeError):
+            del values[0]
+
+    with pytest.raises(ValidationError):
+        request.evidence = []
+    with pytest.raises(ValidationError):
+        attempt.status = "failed"
+
+
+def test_critic_request_frozen_lists_keep_dump_copy_and_construct_contracts():
+    models = _models()
+    packet = _packet()
+    request = models.CriticRequest(
+        **_request_values(evidence=[packet], citation_ids=["cit-1"])
+    )
+
+    dumped = request.model_dump(mode="json")
+    restored = models.CriticRequest.model_validate_json(request.model_dump_json())
+    copied = request.model_copy(deep=True)
+    constructed = models.CriticRequest.model_construct(
+        **request.model_dump(mode="python")
+    )
+    with pytest.deprecated_call():
+        legacy = request.copy()
+
+    for candidate in (restored, copied, constructed, legacy):
+        assert candidate.evidence == [packet]
+        assert candidate.citation_ids == ["cit-1"]
+        assert candidate.tool_attempts == []
+        assert candidate.available_tools == ["knowledge_search"]
+        assert candidate.model_dump(mode="json") == dumped
+        with pytest.raises((AttributeError, TypeError)):
+            candidate.citation_ids.append("bypass")
+
+
 def test_critic_request_rejects_duplicate_evidence_ids():
     models = _models()
     first = _packet()

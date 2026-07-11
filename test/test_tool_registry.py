@@ -175,11 +175,52 @@ async def test_executor_preserves_packet_identity_content_and_safety_code():
 
     assert result.ok is True
     assert result.content is content
-    assert result.evidence is packets
+    assert result.evidence is not packets
     assert result.evidence[0] is packet
     assert result.evidence_count == 1
     assert result.safety_code == "MEDICAL_SOURCE_VERIFIED"
     assert result.has_evidence is True
+
+
+def test_tool_payload_and_result_evidence_are_immutable_snapshots():
+    from dataclasses import FrozenInstanceError
+
+    packet = _evidence_packet()
+    payload_input = [packet]
+    result_input = [packet]
+    payload = ToolPayload(content="payload", evidence=payload_input)
+    result = ToolResult.success(
+        tool_name="knowledge_search",
+        content="result",
+        evidence=result_input,
+    )
+    legacy_empty_payload = ToolPayload(content="empty", evidence_count=0)
+    legacy_empty_result = ToolResult.success(
+        tool_name="knowledge_search",
+        content="empty",
+        evidence_count=0,
+    )
+
+    payload_input.clear()
+    result_input.append(_evidence_packet(evidence_id="ev-2", citation_id="cit-2"))
+
+    assert payload.evidence == [packet]
+    assert result.evidence == [packet]
+    assert payload.evidence_count == 1
+    assert result.evidence_count == 1
+    assert list(payload.evidence) == [packet]
+    assert list(result.evidence) == [packet]
+
+    for owner in (payload, result, legacy_empty_payload, legacy_empty_result):
+        with pytest.raises((AttributeError, TypeError)):
+            owner.evidence.append(packet)
+        if owner.evidence:
+            with pytest.raises(TypeError):
+                owner.evidence[0] = packet
+            with pytest.raises(TypeError):
+                del owner.evidence[0]
+        with pytest.raises(FrozenInstanceError):
+            owner.evidence = []
 
 
 async def test_positive_legacy_count_without_packets_stays_fail_closed():

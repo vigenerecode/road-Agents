@@ -14,6 +14,8 @@ Agent 只需要 registry.list_specs() 拿工具清单，registry.dispatch(name, 
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from loguru import logger
 
 from src.agents.knowledge.tool_executor import ToolExecutor
@@ -80,8 +82,10 @@ class ToolRegistry:
             fb_result = await self._executor.execute(fb_spec, arguments)
             attempt_chain.append(build_tool_attempt(fb_spec, fb_result))
             if fb_result.ok:
-                fb_result.fallback_from = name
-                return fb_result.with_attempt_chain(attempt_chain)
+                return replace(
+                    fb_result,
+                    fallback_from=name,
+                ).with_attempt_chain(attempt_chain)
 
         # 主工具与所有降级都失败，返回主工具的失败结果
         return result.with_attempt_chain(attempt_chain)

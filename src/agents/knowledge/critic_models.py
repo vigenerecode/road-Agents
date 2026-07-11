@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from math import isfinite
-from typing import AbstractSet, Any, Literal, Self
+from typing import AbstractSet, Any, Generic, Literal, Self, TypeVar
 
 from pydantic import (
     BaseModel,
@@ -58,6 +58,7 @@ EvidenceMetadata = dict[str, JsonValue]
 _MODEL_COPY_SOURCE_CONTEXT_KEY = "strict_model_copy_source"
 _EVIDENCE_IDENTITY_FIELDS = ("evidence_id", "source_id", "citation_id")
 _CopyFilter = AbstractSet[int | str] | Mapping[int | str, Any] | None
+_T = TypeVar("_T")
 
 
 class _StrictContract(BaseModel):
@@ -140,6 +141,39 @@ class _FrozenJsonObject(Mapping[str, object]):
         return len(self._items)
 
     def __deepcopy__(self, _memo: dict[int, object]) -> "_FrozenJsonObject":
+        return self
+
+
+class _FrozenList(Sequence[_T], Generic[_T]):
+    """保留 list 读取/比较语义的不可变、可序列化快照。"""
+
+    __slots__ = ("_items",)
+
+    def __init__(self, values: Iterable[_T]) -> None:
+        self._items = tuple(values)
+
+    def __getitem__(self, index: int | slice) -> _T | list[_T]:
+        if isinstance(index, slice):
+            return list(self._items[index])
+        return self._items[index]
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __iter__(self) -> Iterator[_T]:
+        return iter(self._items)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _FrozenList):
+            return self._items == other._items
+        if isinstance(other, list):
+            return list(self._items) == other
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return repr(list(self._items))
+
+    def __deepcopy__(self, _memo: dict[int, object]) -> "_FrozenList[_T]":
         return self
 
 
@@ -282,6 +316,8 @@ class EvidencePacket(_StrictContract):
 class ToolAttempt(_StrictContract):
     """一次工具调用的安全摘要，不携带原始参数、内容或异常。"""
 
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
     tool_name: str
     status: ToolAttemptStatus
     permission: ToolPermission
@@ -316,6 +352,8 @@ class ToolAttempt(_StrictContract):
 class CriticRequest(_StrictContract):
     """Evidence Critic 的完整输入，显式保留证据三态。"""
 
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
     question: str
     role: str
     risk: RiskLevel
@@ -341,6 +379,28 @@ class CriticRequest(_StrictContract):
         if len(value) != len(set(value)):
             raise ValueError(f"{info.field_name} must not contain duplicates")
         return value
+
+    @field_validator("evidence")
+    @classmethod
+    def _freeze_optional_evidence(
+        cls,
+        value: list[EvidencePacket] | None,
+    ) -> object:
+        return None if value is None else _FrozenList(value)
+
+    @field_validator("citation_ids", "tool_attempts", "available_tools")
+    @classmethod
+    def _freeze_collection(cls, value: list[object]) -> object:
+        return _FrozenList(value)
+
+    @field_serializer(
+        "evidence",
+        "citation_ids",
+        "tool_attempts",
+        "available_tools",
+    )
+    def _serialize_collections(self, value: object) -> object:
+        return None if value is None else list(value)
 
     @model_validator(mode="after")
     def _validate_packet_ids(self, info: ValidationInfo) -> "CriticRequest":

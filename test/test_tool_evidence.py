@@ -102,6 +102,116 @@ def test_document_adapter_stable_ids_sanitizes_path_and_preserves_raw_text():
     }
 
 
+def test_document_adapter_redacts_credentials_queries_and_sensitive_metadata():
+    adapters = _adapters()
+    hits = [
+        _doc_hit(
+            id="chunk?token=TOPSECRET",
+            title="https://alice:pw@example.com",
+            document_id="https://alice:pw@example.com/private/doc.pdf?token=TOPSECRET",
+            chunk_id="chunk3?X-Amz-Signature=SECRET",
+            text="host-only source",
+        ),
+        _doc_hit(
+            id="signed-url-id",
+            title=(
+                "https://bob:credential@example.test/private/signed.pdf"
+                "?X-Amz-Credential=PRIVATE#fragment"
+            ),
+            document_id=r"C:\private\medical\signed.pdf",
+            chunk_id="credential=VERYSECRET",
+            text="signed source",
+        ),
+        _doc_hit(
+            id="posix-path-id",
+            source="/srv/private/posix.pdf?password=HIDDEN#frag",
+            doc_name=None,
+            title=None,
+            document_id="/srv/private/document-id",
+            chunk_id="safe-chunk",
+            text="path source",
+        ),
+    ]
+
+    packets = adapters.document_hits_to_packets(
+        hits,
+        tool_name="doc_rag_search",
+        role="patient",
+    )
+
+    assert len(packets) == 3
+    assert packets[0].source_label == "未知文档，第7页"
+    assert packets[1].source_label == "signed.pdf，第7页"
+    assert packets[2].source_label == "posix.pdf，第7页"
+    assert dict(packets[1].metadata) == {
+        "chunk_id": "signed-url-id",
+        "chunk_index": 3,
+        "page_number": 7,
+        "doc_type": "guideline",
+    }
+    assert packets[2].metadata["chunk_id"] == "safe-chunk"
+
+    dumped = json.dumps(
+        [packet.model_dump(mode="json") for packet in packets],
+        ensure_ascii=False,
+    )
+    for canary in (
+        "alice",
+        "pw",
+        "bob",
+        "credential",
+        "TOPSECRET",
+        "SECRET",
+        "PRIVATE",
+        "VERYSECRET",
+        "HIDDEN",
+        "X-Amz-",
+        "C:\\private",
+        "/srv/private",
+        "?",
+        "#fragment",
+    ):
+        assert canary not in dumped
+
+
+def test_redacted_document_sources_keep_stable_but_distinct_hashed_identity():
+    adapters = _adapters()
+    first_hit = {
+        "title": "https://alice:first@example.test?token=ONE",
+        "text": "相同证据内容",
+    }
+    second_hit = {
+        "title": "https://alice:second@example.test?token=TWO",
+        "text": "相同证据内容",
+    }
+
+    first = adapters.document_hits_to_packets(
+        [first_hit], tool_name="doc_rag_search", role="patient"
+    )[0]
+    repeated = adapters.document_hits_to_packets(
+        [dict(reversed(list(first_hit.items())))],
+        tool_name="doc_rag_search",
+        role="patient",
+    )[0]
+    second = adapters.document_hits_to_packets(
+        [second_hit], tool_name="doc_rag_search", role="patient"
+    )[0]
+
+    assert first.evidence_id == repeated.evidence_id
+    assert first.source_id == repeated.source_id
+    assert first.citation_id == repeated.citation_id
+    assert first.evidence_id != second.evidence_id
+    assert first.source_label == second.source_label == "未知文档"
+    dumped = json.dumps(
+        [first.model_dump(mode="json"), second.model_dump(mode="json")],
+        ensure_ascii=False,
+    )
+    assert "alice" not in dumped
+    assert "first" not in dumped
+    assert "second" not in dumped
+    assert "token" not in dumped
+
+
 def test_document_adapter_canonical_fallback_score_priority_and_empty_skip():
     adapters = _adapters()
     base = {
