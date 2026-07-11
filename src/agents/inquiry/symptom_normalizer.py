@@ -108,7 +108,7 @@ async def semantic_match_symptoms(
     vector_store: ChromaVectorStore,
 ) -> tuple[dict[str, str], list[str]]:
     """
-    第三层：Milvus 语义相似度兜底。
+    第三层：Chroma 语义相似度兜底。
     返回 (mapped={用户原词: 图谱标准词}, still_unmatched=真正图谱外症状)。
     """
     if not unmatched_symptoms:

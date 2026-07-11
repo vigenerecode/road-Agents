@@ -61,8 +61,8 @@ async def search_docs_raw(
     return reranked
 
 # 增强生成回答
-# 追加溯源数据； 必须离线阶段构建milvus的collection的时候，collection schema有元数据
-# 表结构定义的时候，必须多加几个存储文档元数据的列
+# 追加溯源数据；离线构建 Chroma collection 时必须随切片写入文档元数据
+# 元数据至少包含 source/title/page/doc_type，供回答阶段展示来源
 def format_doc_context(hits: list[dict]) -> str:
     """将检索结果格式化为 LLM 可读的上下文字符串。
        统一格式: 片段1 [文档名, 第X页]: 内容... 。

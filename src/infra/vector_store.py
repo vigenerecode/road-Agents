@@ -164,8 +164,6 @@ class ChromaVectorStore:
 @lru_cache
 def get_vector_store() -> ChromaVectorStore:
     settings = get_settings()
-    if settings.VECTOR_BACKEND.lower() != "chroma":
-        raise ValueError(f"Unsupported VECTOR_BACKEND: {settings.VECTOR_BACKEND}")
     return ChromaVectorStore(settings.VECTOR_STORE_PATH)
 
 

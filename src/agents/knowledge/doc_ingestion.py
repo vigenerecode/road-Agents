@@ -89,7 +89,7 @@ async def ingest_file(
     vector_store: ChromaVectorStore,
 ) -> int:
     """
-    导入单个文档到 Milvus。
+    导入单个文档到本地 Chroma 向量库。
     优先使用 MinerU 解析（高精度），失败回退到 LlamaIndex。
     """
     from llama_index.core.node_parser import SentenceSplitter

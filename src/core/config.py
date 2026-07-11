@@ -29,12 +29,7 @@ class Settings(BaseSettings):
     MINIO_BUCKET: str = "knowledge-docs"
     MINIO_SECURE: bool = False
 
-    # Milvus
-    MILVUS_HOST: str = "localhost"
-    MILVUS_PORT: int = 19530
-
     # Vector store
-    VECTOR_BACKEND: str = "chroma"
     VECTOR_STORE_PATH: str = "data/chroma"
     VECTOR_EMBEDDING_DIM: int = 1024
     MEMORY_RECALL_LIMIT: int = Field(default=5, ge=1, le=20)
@@ -76,7 +71,11 @@ class Settings(BaseSettings):
         )
 
     # 指定环境变量文件
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    model_config = {
+        "env_file": ".env",
+        "env_file_encoding": "utf-8",
+        "extra": "ignore",
+    }
 
 # 保存到内存缓存中。以后直接获取。
 @lru_cache  # lru 把对象实例保存到内存中。这是一种单例的实现

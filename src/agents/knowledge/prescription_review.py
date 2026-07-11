@@ -45,7 +45,7 @@ async def _check_dosage(
     """剂量校验：查说明书推荐剂量范围。"""
     query = f"{drug_name} 用法用量 推荐剂量"
 
-    # 相似度搜索：动态生成 Milvus 查询
+    # 相似度搜索：动态生成 Chroma 查询
     hits = await search_docs_raw(
         query, embedding_model, vector_store,
         top_k=5, rerank_top_k=2, doc_type="drug_instruction",
