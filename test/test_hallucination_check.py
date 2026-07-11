@@ -206,6 +206,7 @@ async def test_fusion_nl2sql_zero_evidence_is_not_added_as_a_source(monkeypatch)
         neo4j_driver=object(),
         db_session=object(),
         channels=["nl2sql"],
+        role="operator",
     )
 
     assert calls["with_evidence"] == 1
@@ -235,8 +236,36 @@ async def test_fusion_nl2sql_counts_only_payload_evidence(monkeypatch):
         neo4j_driver=object(),
         db_session=object(),
         channels=["nl2sql"],
+        role="operator",
     )
 
     assert calls["with_evidence"] == 1
     assert payload.content == "基于 SQL 证据的融合回答"
     assert payload.evidence_count == 3
+
+
+async def test_patient_fusion_nl2sql_request_fails_closed_before_sql(monkeypatch):
+    calls = {"with_evidence": 0}
+
+    async def forbidden_sql(*_args, **_kwargs):
+        calls["with_evidence"] += 1
+        raise AssertionError("patient role must not schedule nl2sql")
+
+    monkeypatch.setattr(nl2sql, "search_sql_with_evidence", forbidden_sql)
+
+    payload = await fusion.multi_channel_search_with_evidence(
+        question="统计问题",
+        llm=RaisingLLM(),
+        embedding_model=object(),
+        vector_store=object(),
+        neo4j_driver=object(),
+        db_session=object(),
+        channels=["nl2sql"],
+        role="patient",
+    )
+
+    assert calls["with_evidence"] == 0
+    assert payload.content == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert payload.evidence == []
+    assert payload.evidence_count == 0
+    assert payload.safety_code == "ROLE_ACCESS_DENIED"

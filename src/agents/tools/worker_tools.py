@@ -9,6 +9,7 @@ from src.agents.workers.inquiry_agent import handle_handoff
 from src.agents.workers.knowledge_agent import answer_knowledge_question
 from src.agents.workers.operation_agent import get_operation_agent
 from src.agents.workers.report_agent import get_report_agent
+from src.agents.knowledge.tool_access import OPERATION_ROLES
 from src.infra.redis_cache import get_checkpointer_redis
 
 
@@ -16,6 +17,7 @@ DRUG_AGENT_DISABLED_MESSAGE = (
     "药物咨询功能正在接入受控证据路径，当前无法提供具体用药结论。"
     "请携带药品清单咨询医生或药师；如出现呼吸困难、意识异常等紧急情况，请立即就医。"
 )
+OPERATION_ACCESS_DENIED_MESSAGE = "当前角色无权访问医院运营数据。"
 
 
 @dataclass
@@ -118,12 +120,18 @@ async def call_knowledge_agent(
 
 
 @tool
-async def call_operation_agent(message: str) -> str:
+async def call_operation_agent(
+    message: str,
+    runtime: ToolRuntime[UserContext],
+) -> str:
     """
     调用运营数据Agent，查询医院运营统计数据。
     适用场景：运营人员询问就诊量、收入、科室排名等运营数据时。
     message: 运营人员的数据查询需求（自然语言）。
     """
+    if runtime.context.role not in OPERATION_ROLES:
+        return OPERATION_ACCESS_DENIED_MESSAGE
+
     agent = get_operation_agent()
     result = await agent.ainvoke(
         {"messages": [{"role": "user", "content": message}]}
@@ -137,5 +145,4 @@ WORKER_TOOLS = [
     call_report_agent,
     call_drug_agent,
     call_knowledge_agent,
-    call_operation_agent,
 ]

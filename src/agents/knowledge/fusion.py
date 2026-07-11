@@ -14,10 +14,13 @@ from src.agents.knowledge.doc_rag import search_docs_raw, format_doc_context
 from src.agents.knowledge.graph_rag import search_graph_raw
 from src.agents.knowledge.hallucination_check import check_hallucination
 from src.agents.knowledge.safety import INSUFFICIENT_EVIDENCE_MESSAGE
+from src.agents.knowledge.tool_access import OPERATION_ROLES
 from src.agents.knowledge.tool_specs import ToolPayload
 from src.infra.vector_store import ChromaVectorStore
 
 import json
+
+ROLE_ACCESS_DENIED = "ROLE_ACCESS_DENIED"
 
 # 默认开启两路并行查询：doc_rag + graph_rag
 async def multi_channel_search_with_evidence(
@@ -36,6 +39,12 @@ async def multi_channel_search_with_evidence(
     """
     if channels is None:
         channels = ["doc_rag", "graph_rag"]
+    if "nl2sql" in channels and role not in OPERATION_ROLES:
+        return ToolPayload(
+            content=INSUFFICIENT_EVIDENCE_MESSAGE,
+            evidence=[],
+            safety_code=ROLE_ACCESS_DENIED,
+        )
 
     tasks = {}
     if "doc_rag" in channels:

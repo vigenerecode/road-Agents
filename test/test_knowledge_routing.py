@@ -5,6 +5,7 @@ from langchain.tools import ToolRuntime
 
 from src.agents.tools import worker_tools
 from src.agents.tools.worker_tools import UserContext, call_knowledge_agent
+from src.agents import supervisor_agent
 from src.agents.knowledge.tools import KnowledgeDeps, build_knowledge_tools
 from src.agents.knowledge.safety import INSUFFICIENT_EVIDENCE_MESSAGE
 from src.agents.workers import knowledge_agent
@@ -181,6 +182,70 @@ def _tool_runtime(context: UserContext) -> ToolRuntime:
 def test_user_context_defaults_to_patient_role():
     context = UserContext(user_id="u1", session_id="s1")
     assert context.role == "patient"
+
+
+def test_public_supervisor_does_not_expose_or_advertise_operation_agent():
+    assert "call_operation_agent" not in {
+        item.name for item in worker_tools.WORKER_TOOLS
+    }
+    assert "call_operation_agent" not in supervisor_agent.SUPERVISOR_SYSTEM_PROMPT
+
+
+@pytest.mark.asyncio
+async def test_patient_direct_operation_call_fails_before_model_construction(
+    monkeypatch,
+):
+    constructed = False
+
+    def _forbidden_get_operation_agent():
+        nonlocal constructed
+        constructed = True
+        raise AssertionError("patient must not construct the operation model")
+
+    monkeypatch.setattr(
+        worker_tools,
+        "get_operation_agent",
+        _forbidden_get_operation_agent,
+    )
+
+    result = await worker_tools.call_operation_agent.coroutine(
+        message="查询医院收入",
+        runtime=_tool_runtime(UserContext(user_id="u1", session_id="s1")),
+    )
+
+    assert result == worker_tools.OPERATION_ACCESS_DENIED_MESSAGE
+    assert constructed is False
+    assert set(worker_tools.call_operation_agent.args) == {"message"}
+
+
+@pytest.mark.asyncio
+async def test_operator_direct_operation_call_still_invokes_model(monkeypatch):
+    calls = []
+
+    class _FakeOperationAgent:
+        async def ainvoke(self, payload):
+            calls.append(payload)
+            return {
+                "messages": [SimpleNamespace(content="内部运营数据")],
+            }
+
+    monkeypatch.setattr(
+        worker_tools,
+        "get_operation_agent",
+        lambda: _FakeOperationAgent(),
+    )
+
+    result = await worker_tools.call_operation_agent.coroutine(
+        message="查询医院收入",
+        runtime=_tool_runtime(
+            UserContext(user_id="u2", session_id="s2", role="operator")
+        ),
+    )
+
+    assert result == "内部运营数据"
+    assert calls == [
+        {"messages": [{"role": "user", "content": "查询医院收入"}]}
+    ]
 
 
 @pytest.mark.asyncio
