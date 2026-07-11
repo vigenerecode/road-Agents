@@ -8,6 +8,24 @@ from importlib import import_module
 import pytest
 from pydantic import ValidationError
 
+CRITIC_REASON_CODES = (
+    "supported",
+    "no_evidence",
+    "legacy_evidence_unknown",
+    "invalid_citation",
+    "source_conflict",
+    "role_access_denied",
+    "sql_policy_rejected",
+    "judge_unavailable",
+    "unsafe_medical_advice",
+    "insufficient_context",
+    "tool_failure",
+    "max_steps",
+    "critic_unavailable",
+    "unsupported_claim",
+    "citation_missing",
+)
+
 
 def _models():
     return import_module("src.agents.knowledge.critic_models")
@@ -66,7 +84,7 @@ def _decision_values(**overrides):
         "missing_information": [],
         "suggested_query": None,
         "confidence": 0.85,
-        "reason_code": "EVIDENCE_SUFFICIENT",
+        "reason_code": "supported",
     }
     values.update(overrides)
     return values
@@ -200,7 +218,71 @@ def test_evidence_packet_cannot_be_mutated_to_masquerade_as_raw():
 def test_evidence_packet_preserves_structured_graph_and_sql_content(content):
     packet = _packet(content=content)
 
-    assert packet.content == content
+    assert packet.model_dump(mode="json")["content"] == content
+
+
+def test_evidence_packet_deep_freezes_content_and_metadata():
+    content = {
+        "nodes": [
+            {
+                "id": "n-1",
+                "attributes": {"label": "疾病", "aliases": ["病症"]},
+            }
+        ]
+    }
+    metadata = {
+        "provenance": {"source_ids": ["graph-1"]},
+        "channels": ["graph"],
+    }
+    packet = _packet(content=content, metadata=metadata)
+
+    content["nodes"][0]["attributes"]["label"] = "外部改写"
+    metadata["provenance"]["source_ids"].append("graph-2")
+
+    with pytest.raises(TypeError):
+        packet.content["nodes"][0]["attributes"]["label"] = "内部改写"
+    with pytest.raises(AttributeError):
+        packet.content["nodes"].append({"id": "n-2"})
+    with pytest.raises(TypeError):
+        packet.metadata["new_key"] = "new_value"
+    with pytest.raises(AttributeError):
+        packet.metadata["channels"].append("sql")
+
+    dumped = packet.model_dump(mode="json")
+    assert dumped["content"] == {
+        "nodes": [
+            {
+                "id": "n-1",
+                "attributes": {"label": "疾病", "aliases": ["病症"]},
+            }
+        ]
+    }
+    assert dumped["metadata"] == {
+        "provenance": {"source_ids": ["graph-1"]},
+        "channels": ["graph"],
+    }
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"nodes": [{"id": "n-1", "labels": ["疾病"]}]},
+        [{"drug_name": "阿司匹林", "dose": {"value": 100, "unit": "mg"}}],
+    ],
+)
+def test_evidence_packet_json_round_trip_preserves_object_and_array_shapes(content):
+    models = _models()
+    packet = _packet(
+        content=content,
+        metadata={"provenance": {"source_ids": ["source-1"]}},
+    )
+
+    dumped = packet.model_dump(mode="json")
+    restored = models.EvidencePacket.model_validate_json(packet.model_dump_json())
+
+    assert isinstance(dumped["content"], type(content))
+    assert dumped["content"] == content
+    assert restored.model_dump(mode="json") == dumped
 
 
 @pytest.mark.parametrize("content", [{}, []])
@@ -308,12 +390,38 @@ def test_critic_request_is_strict_and_bounded():
         models.CriticRequest(**_request_values(termination_origin="timeout"))
 
 
+def test_critic_request_rejects_blank_draft_answer():
+    models = _models()
+
+    with pytest.raises(ValidationError):
+        models.CriticRequest(**_request_values(draft_answer="   "))
+
+
 @pytest.mark.parametrize("field", ["groundedness", "citation_coverage", "confidence"])
 def test_critic_decision_rejects_out_of_range_scores(field):
     models = _models()
 
     with pytest.raises(ValidationError):
         models.CriticDecision(**_decision_values(**{field: 1.01}))
+
+
+@pytest.mark.parametrize("reason_code", CRITIC_REASON_CODES)
+def test_critic_decision_accepts_only_declared_stable_reason_codes(reason_code):
+    models = _models()
+    decision = models.CriticDecision(
+        **_decision_values(reason_code=reason_code)
+    )
+
+    assert decision.reason_code == reason_code
+
+
+def test_critic_decision_rejects_arbitrary_reason_code():
+    models = _models()
+
+    with pytest.raises(ValidationError):
+        models.CriticDecision(
+            **_decision_values(reason_code="ad_hoc_unbounded_reason")
+        )
 
 
 @pytest.mark.parametrize("query", [None, "   "])
@@ -332,7 +440,7 @@ def test_retrieve_more_accepts_a_stable_query():
         **_decision_values(
             action="retrieve_more",
             suggested_query="补充检索药物禁忌证",
-            reason_code="MISSING_CONTRAINDICATIONS",
+            reason_code="insufficient_context",
         )
     )
 

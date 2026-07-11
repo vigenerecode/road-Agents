@@ -5,18 +5,38 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    field_serializer,
     field_validator,
     model_validator,
 )
 
 RiskLevel = Literal["low", "medium", "high"]
 ReviewAction = Literal["finalize", "retrieve_more", "safe_fallback", "human_review"]
+CriticReasonCode = Literal[
+    "supported",
+    "no_evidence",
+    "legacy_evidence_unknown",
+    "invalid_citation",
+    "source_conflict",
+    "role_access_denied",
+    "sql_policy_rejected",
+    "judge_unavailable",
+    "unsafe_medical_advice",
+    "insufficient_context",
+    "tool_failure",
+    "max_steps",
+    "critic_unavailable",
+    "unsupported_claim",
+    "citation_missing",
+]
 TerminationOrigin = Literal["direct_final", "force_summary", "max_steps"]
 SourceType = Literal["document", "graph", "sql", "rule", "generated"]
 ToolPermission = Literal["read", "write", "high_risk"]
@@ -38,6 +58,27 @@ class _StrictContract(BaseModel):
 def _require_non_blank(value: str, field_name: str) -> str:
     if not value.strip():
         raise ValueError(f"{field_name} must be non-blank")
+    return value
+
+
+def _freeze_nested_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return MappingProxyType(
+            {key: _freeze_nested_value(item) for key, item in value.items()}
+        )
+    if isinstance(value, list):
+        return tuple(_freeze_nested_value(item) for item in value)
+    return value
+
+
+def _thaw_nested_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            key: _thaw_nested_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, tuple):
+        return [_thaw_nested_value(item) for item in value]
     return value
 
 
@@ -86,7 +127,7 @@ class EvidencePacket(_StrictContract):
     content: EvidenceContent
     score: float | None = Field(default=None, ge=0.0, le=1.0)
     access_context: EvidenceAccessContext
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict, validate_default=True)
     claim_key: str | None = None
     claim_value: str | None = None
     generated_by_llm: bool = False
@@ -109,7 +150,16 @@ class EvidencePacket(_StrictContract):
             return _require_non_blank(value, "content")
         if not value:
             raise ValueError("content must not be empty")
-        return value
+        return _freeze_nested_value(value)
+
+    @field_validator("metadata")
+    @classmethod
+    def _freeze_metadata(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return _freeze_nested_value(value)
+
+    @field_serializer("content", "metadata")
+    def _serialize_nested_fields(self, value: Any) -> Any:
+        return _thaw_nested_value(value)
 
     @field_validator("claim_key", "claim_value")
     @classmethod
@@ -179,7 +229,7 @@ class CriticRequest(_StrictContract):
     retrieval_retry_used: bool
     termination_origin: TerminationOrigin
 
-    @field_validator("question", "role")
+    @field_validator("question", "role", "draft_answer")
     @classmethod
     def _validate_required_text(cls, value: str, info) -> str:
         return _require_non_blank(value, info.field_name)
@@ -220,7 +270,7 @@ class CriticDecision(_StrictContract):
     missing_information: list[str]
     suggested_query: str | None = None
     confidence: float = Field(ge=0.0, le=1.0)
-    reason_code: str
+    reason_code: CriticReasonCode
 
     @field_validator(
         "unsupported_claims",
@@ -232,11 +282,6 @@ class CriticDecision(_StrictContract):
         for item in value:
             _require_non_blank(item, f"{info.field_name} item")
         return value
-
-    @field_validator("reason_code")
-    @classmethod
-    def _validate_reason_code(cls, value: str) -> str:
-        return _require_non_blank(value, "reason_code")
 
     @field_validator("suggested_query")
     @classmethod
@@ -254,6 +299,7 @@ class CriticDecision(_StrictContract):
 
 __all__ = [
     "CriticDecision",
+    "CriticReasonCode",
     "CriticRequest",
     "EvidenceAccessContext",
     "EvidenceContent",
