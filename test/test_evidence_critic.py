@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage
 from src.agents.knowledge.evidence_critic import review_evidence
 from src.agents.knowledge.react_runner import ReActToolRunner
 from src.agents.knowledge.tool_registry import ToolRegistry
-from src.agents.knowledge.tool_specs import ToolSpec
+from src.agents.knowledge.tool_specs import ToolPayload, ToolSpec
 from src.infra.agent_trace import AgentTracer
 
 
@@ -43,6 +43,30 @@ def test_critic_uses_safe_fallback_without_alternative():
         steps_remaining=2,
     )
     assert decision.action == "safe_fallback"
+
+
+def test_critic_distinguishes_all_empty_from_all_failed():
+    empty_decision = review_evidence(
+        tool_call_count=1,
+        successful_evidence_count=0,
+        failed_tool_count=0,
+        alternative_tools_available=False,
+        steps_remaining=2,
+        empty_tool_count=1,
+    )
+    failed_decision = review_evidence(
+        tool_call_count=1,
+        successful_evidence_count=0,
+        failed_tool_count=1,
+        alternative_tools_available=False,
+        steps_remaining=2,
+        empty_tool_count=0,
+    )
+
+    assert empty_decision.action == "safe_fallback"
+    assert empty_decision.reason == "all attempted tools returned no evidence"
+    assert failed_decision.action == "safe_fallback"
+    assert failed_decision.reason == "all attempted tools failed and no alternative remains"
 
 
 def test_critic_keeps_direct_final_backward_compatible():
@@ -90,7 +114,7 @@ def _registry() -> ToolRegistry:
         raise RuntimeError("downstream failed")
 
     async def succeed(_args):
-        return "可靠证据"
+        return ToolPayload(content="可靠证据", evidence_count=1)
 
     registry.register(ToolSpec(name="doc_rag_search", description="doc", handler=fail))
     registry.register(
@@ -118,7 +142,7 @@ async def test_runner_retrieves_more_then_finalizes():
     assert result.answer == "基于证据的回答"
     assert result.tool_calls == ["doc_rag_search", "graph_rag_search"]
     critic_events = [event for event in tracer.events if event.node == "evidence_critic"]
-    assert [event.observation_summary for event in critic_events] == [
-        "action=retrieve_more; evidence missing, try another tool",
-        "action=finalize; successful tool evidence is available",
+    assert [event.event_code for event in critic_events] == [
+        "EVIDENCE_RETRIEVE_MORE",
+        "EVIDENCE_FINALIZE",
     ]

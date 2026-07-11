@@ -13,9 +13,13 @@ import json
 import pytest
 from langchain_core.messages import AIMessage
 
-from src.agents.knowledge.react_runner import ReActToolRunner
+from src.agents.knowledge.react_runner import (
+    INSUFFICIENT_EVIDENCE_MESSAGE,
+    MAX_STEPS_SAFETY_MESSAGE,
+    ReActToolRunner,
+)
 from src.agents.knowledge.tool_registry import ToolRegistry
-from src.agents.knowledge.tool_specs import ToolSpec
+from src.agents.knowledge.tool_specs import ToolPayload, ToolSpec
 
 
 class FakeLLM:
@@ -78,7 +82,10 @@ def _tracer_in(tmp_path):
 async def test_tool_call_then_final(tmp_path):
     """一次工具调用后给出 final_answer，正常终止。"""
     async def handler(args):
-        return f"检索结果: {args['question']}"
+        return ToolPayload(
+            content=f"检索结果: {args['question']}",
+            evidence_count=1,
+        )
 
     reg = _registry_with(handler)
     llm = FakeLLM([_tool_call("doc_rag_search"), _final("这是答案")])
@@ -88,6 +95,22 @@ async def test_tool_call_then_final(tmp_path):
     assert result.stop_reason == "final_answer"
     assert result.answer == "这是答案"
     assert result.tool_calls == ["doc_rag_search"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_string_result_without_explicit_count_is_blocked(tmp_path):
+    async def handler(_args):
+        return "非空旧字符串结果"
+
+    reg = _registry_with(handler)
+    llm = FakeLLM([_tool_call("doc_rag_search"), _final("模型确定性回答")])
+    runner = ReActToolRunner(llm, reg, tracer=_tracer_in(tmp_path))
+
+    result = await runner.run("问题")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert result.answer != "模型确定性回答"
 
 
 @pytest.mark.asyncio
@@ -113,7 +136,7 @@ async def test_duplicate_call_blocked(tmp_path):
 
     async def handler(args):
         call_count["n"] += 1
-        return "结果"
+        return ToolPayload(content="结果", evidence_count=1)
 
     reg = _registry_with(handler)
     # 连续两次相同调用，第三步 final
@@ -132,7 +155,7 @@ async def test_duplicate_call_blocked(tmp_path):
 
 @pytest.mark.asyncio
 async def test_max_steps_force_summary(tmp_path):
-    """一直调用工具从不 final_answer → 步数耗尽走 force_summary。"""
+    """步数耗尽后不得再调用模型生成可能确定性的医疗总结。"""
     async def handler(args):
         return "结果"
 
@@ -148,6 +171,49 @@ async def test_max_steps_force_summary(tmp_path):
     assert result.stop_reason == "max_steps"
     assert result.steps == 2
     assert len(result.tool_calls) == 2
+    assert result.answer == MAX_STEPS_SAFETY_MESSAGE
+    assert llm.calls == 2
+    assert all(event.node != "force_summary" for event in runner.tracer.events)
+
+
+@pytest.mark.asyncio
+async def test_nonempty_empty_evidence_is_not_counted_as_success(tmp_path):
+    """非空的零命中文案也必须触发证据不足，而不是放行模型答案。"""
+
+    async def handler(_args):
+        return ToolPayload(content="未找到相关信息。", evidence_count=0)
+
+    reg = _registry_with(handler)
+    llm = FakeLLM([_tool_call("doc_rag_search"), _final("模型编造的答案")])
+    runner = ReActToolRunner(llm, reg, tracer=_tracer_in(tmp_path))
+
+    result = await runner.run("问题")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert result.answer != "模型编造的答案"
+    assert result.tool_calls == ["doc_rag_search"]
+
+
+@pytest.mark.asyncio
+async def test_max_steps_all_failed_skips_force_summary(tmp_path):
+    """唯一一步工具失败后必须立即安全终止，不能再请求模型总结。"""
+
+    async def handler(_args):
+        raise RuntimeError("downstream failed")
+
+    reg = _registry_with(handler)
+    llm = FakeLLM([_tool_call("doc_rag_search"), "无依据总结"])
+    runner = ReActToolRunner(
+        llm, reg, max_steps=1, tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("问题")
+
+    assert result.stop_reason == "max_steps"
+    assert result.answer == MAX_STEPS_SAFETY_MESSAGE
+    assert llm.calls == 1
+    assert all(event.node != "force_summary" for event in runner.tracer.events)
 
 
 @pytest.mark.asyncio

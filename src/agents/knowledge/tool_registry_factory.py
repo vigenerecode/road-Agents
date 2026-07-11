@@ -4,7 +4,7 @@
 复用 tools.py 中已有的检索逻辑（doc_rag / graph_rag / nl2sql / fusion / 处方审核），
 不重复实现；只是在外面套一层 ToolSpec 契约（超时/权限/重试/降级）+ ToolResult 统一返回。
 
-handler 统一签名为 async (arguments: dict) -> str，参数从 dict 里取，
+handler 统一签名为 async (arguments: dict) -> ToolPayload，参数从 dict 里取，
 由 ToolExecutor 负责校验 required_args、超时、重试、异常隔离。
 """
 
@@ -13,7 +13,7 @@ from __future__ import annotations
 from src.agents.knowledge.tools import KnowledgeDeps, _rewrite
 from src.agents.knowledge.tool_access import OPERATION_ROLES, PRESCRIPTION_ROLES
 from src.agents.knowledge.tool_registry import ToolRegistry
-from src.agents.knowledge.tool_specs import ToolSpec
+from src.agents.knowledge.tool_specs import ToolPayload, ToolSpec
 
 
 def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
@@ -27,11 +27,11 @@ def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
             registry.register(spec)
 
     # ---- doc_rag_search：文档检索（只读，失败可降级到图谱） ----
-    async def _doc_rag(args: dict) -> str:
-        from src.agents.knowledge.doc_rag import search_docs
+    async def _doc_rag(args: dict) -> ToolPayload:
+        from src.agents.knowledge.doc_rag import search_docs_with_evidence
         question = args["question"]
         rewritten = await _rewrite(question, deps)
-        return await search_docs(
+        return await search_docs_with_evidence(
             question=rewritten, embedding_model=deps.embedding_model,
             vector_store=deps.vector_store, llm=deps.llm,
             doc_type=args.get("doc_type") or None, role=deps.role,
@@ -56,11 +56,11 @@ def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
     ))
 
     # ---- graph_rag_search：图谱多跳（只读，失败可降级到文档） ----
-    async def _graph_rag(args: dict) -> str:
-        from src.agents.knowledge.graph_rag import search_graph
+    async def _graph_rag(args: dict) -> ToolPayload:
+        from src.agents.knowledge.graph_rag import search_graph_with_evidence
         question = args["question"]
         rewritten = await _rewrite(question, deps)
-        return await search_graph(
+        return await search_graph_with_evidence(
             question=rewritten, neo4j_driver=deps.neo4j_driver,
             llm=deps.llm, role=deps.role,
         )
@@ -81,11 +81,11 @@ def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
     ))
 
     # ---- nl2sql_query：结构化数据查询（只读，无降级） ----
-    async def _nl2sql(args: dict) -> str:
+    async def _nl2sql(args: dict) -> ToolPayload:
         if deps.db_session is None:
             raise RuntimeError("数据库连接不可用，无法执行查询")
-        from src.agents.knowledge.nl2sql import search_sql
-        return await search_sql(
+        from src.agents.knowledge.nl2sql import search_sql_with_evidence
+        return await search_sql_with_evidence(
             question=args["question"], llm=deps.llm, db=deps.db_session,
         )
 
@@ -105,11 +105,11 @@ def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
     ))
 
     # ---- multi_channel_search：多通道融合（只读） ----
-    async def _multi(args: dict) -> str:
-        from src.agents.knowledge.fusion import multi_channel_search
+    async def _multi(args: dict) -> ToolPayload:
+        from src.agents.knowledge.fusion import multi_channel_search_with_evidence
         question = args["question"]
         rewritten = await _rewrite(question, deps)
-        return await multi_channel_search(
+        return await multi_channel_search_with_evidence(
             question=rewritten, llm=deps.llm,
             embedding_model=deps.embedding_model,
             vector_store=deps.vector_store,
@@ -132,9 +132,11 @@ def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
     ))
 
     # ---- prescription_review：处方审核（高风险，不自动重试、不降级） ----
-    async def _prescription(args: dict) -> str:
-        from src.agents.knowledge.prescription_review import review_prescription
-        return await review_prescription(
+    async def _prescription(args: dict) -> ToolPayload:
+        from src.agents.knowledge.prescription_review import (
+            review_prescription_with_evidence,
+        )
+        return await review_prescription_with_evidence(
             question=args["question"], llm=deps.llm,
             embedding_model=deps.embedding_model,
             vector_store=deps.vector_store,

@@ -37,7 +37,7 @@ async def notify_doc_update(
     await db.commit()
     row = result.fetchone()
     nid = row[0] if row else 0
-    logger.info(f"知识更新通知 | action={action} | doc={doc_name} | category={category}")
+    logger.info("knowledge_notification_written")
     return nid
 
 

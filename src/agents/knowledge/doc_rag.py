@@ -7,6 +7,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.embeddings import Embeddings
 
 from src.agents.knowledge.prompts import DOC_QA_PROMPT
+from src.agents.knowledge.tool_specs import ToolPayload
 from src.infra.vector_store import ChromaVectorStore
 
 COLLECTION_NAME = "knowledge_docs"
@@ -45,8 +46,11 @@ async def search_docs_raw(
             where=where,
         )
     except Exception as e:
-        logger.warning(f"文档检索失败: {e}")
-        return []
+        logger.warning(
+            "document_search_failed | error_type={}",
+            type(e).__name__,
+        )
+        raise
 
     if not hits:
         return []
@@ -72,6 +76,36 @@ def format_doc_context(hits: list[dict]) -> str:
     return "\n\n---\n\n".join(parts)
 
 # 搜索完成后会有 溯源数据 + 精排结果
+async def search_docs_with_evidence(
+    question: str,
+    embedding_model: Embeddings,
+    vector_store: ChromaVectorStore,
+    llm: BaseChatModel,
+    top_k: int = 20,
+    rerank_top_k: int = 5,
+    doc_type: str | None = None,
+    role: str = "patient",
+    use_hyde: bool = True,
+) -> ToolPayload:
+    """文档 RAG 检索，并显式返回实际命中的证据数量。"""
+    hits = await search_docs_raw(
+        question, embedding_model, vector_store,
+        top_k=top_k, rerank_top_k=rerank_top_k, doc_type=doc_type,
+        llm=llm, use_hyde=use_hyde,
+    )
+    if not hits:
+        return ToolPayload(
+            content="当前知识库中未找到与您问题相关的文档内容。",
+            evidence_count=0,
+        )
+
+    context = format_doc_context(hits)
+
+    prompt = DOC_QA_PROMPT.format(question=question, context=context, role=role)
+    response = await llm.ainvoke([SystemMessage(content=prompt)])
+    return ToolPayload(content=response.content, evidence_count=len(hits))
+
+
 async def search_docs(
     question: str,
     embedding_model: Embeddings,
@@ -83,17 +117,16 @@ async def search_docs(
     role: str = "patient",
     use_hyde: bool = True,
 ) -> str:
-    """文档 RAG 检索 + Reranker 精排 + HyDE 增强 + 生成回答。"""
-    hits = await search_docs_raw(
-        question, embedding_model, vector_store,
-        top_k=top_k, rerank_top_k=rerank_top_k, doc_type=doc_type,
-        llm=llm, use_hyde=use_hyde,
+    """兼容旧调用方：只返回文档 RAG 的用户可见字符串。"""
+    payload = await search_docs_with_evidence(
+        question=question,
+        embedding_model=embedding_model,
+        vector_store=vector_store,
+        llm=llm,
+        top_k=top_k,
+        rerank_top_k=rerank_top_k,
+        doc_type=doc_type,
+        role=role,
+        use_hyde=use_hyde,
     )
-    if not hits:
-        return "当前知识库中未找到与您问题相关的文档内容。"
-
-    context = format_doc_context(hits)
-
-    prompt = DOC_QA_PROMPT.format(question=question, context=context, role=role)
-    response = await llm.ainvoke([SystemMessage(content=prompt)])
-    return response.content
+    return str(payload.content)

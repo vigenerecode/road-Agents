@@ -68,9 +68,8 @@ async def parse_document(
                     return _extract_markdown(result)
                 break
             elif status == "failed":
-                error = status_data.get("error", "未知错误")
-                logger.error(f"MinerU 解析失败: {error}")
-                raise RuntimeError(f"MinerU 解析失败: {error}")
+                logger.error("mineru_parse_failed")
+                raise RuntimeError("MinerU parse failed")
 
         raise TimeoutError(f"MinerU 解析超时 ({timeout}s)")
 
@@ -125,4 +124,8 @@ async def check_mineru_health() -> dict:
             resp.raise_for_status()
             return resp.json()
     except Exception as e:
-        return {"status": "unavailable", "error": str(e)}
+        return {
+            "status": "unavailable",
+            "error": "unavailable",
+            "error_type": type(e).__name__,
+        }

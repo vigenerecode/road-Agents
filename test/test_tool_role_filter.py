@@ -10,8 +10,10 @@ ReAct 仍会把 nl2sql_query（运营/收入数据）和 prescription_review 暴
 - operator/admin：可访问 nl2sql 运营数据查询
 """
 
+from typing import get_type_hints
 from unittest.mock import MagicMock
 
+from src.agents.knowledge.tool_specs import ToolPayload
 from src.agents.knowledge.tools import KnowledgeDeps
 from src.agents.knowledge.tool_registry_factory import build_tool_registry
 
@@ -66,3 +68,10 @@ def test_admin_sees_all():
     assert registry.has("nl2sql_query") is True
     assert registry.has("prescription_review") is True
     assert registry.has("doc_rag_search") is True
+
+
+def test_evidence_handlers_declare_tool_payload_return_type():
+    registry = build_tool_registry(_make_deps("admin"))
+
+    for spec in registry.list_specs():
+        assert get_type_hints(spec.handler)["return"] is ToolPayload

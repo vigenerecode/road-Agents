@@ -10,6 +10,7 @@ from neo4j import AsyncDriver
 from src.agents.knowledge.prompts import (
     ENTITY_EXTRACT_PROMPT, NL2CYPHER_PROMPT, GRAPH_QA_PROMPT,
 )
+from src.agents.knowledge.tool_specs import ToolPayload
 
 MAX_CYPHER_RETRIES = 2
 
@@ -23,7 +24,10 @@ async def _extract_entities(question: str, llm: BaseChatModel) -> dict:
             content = content.split("```")[1].lstrip("json").strip()
         return json.loads(content)
     except Exception as e:
-        logger.warning(f"实体提取失败: {e}")
+        logger.warning(
+            "graph_entity_extraction_failed | error_type={}",
+            type(e).__name__,
+        )
         return {"diseases": [], "symptoms": [], "drugs": [], "departments": [], "checks": []}
 
 
@@ -60,39 +64,65 @@ async def search_graph_raw(
 ) -> list[dict]:
     """GraphRAG 检索，返回原始图谱查询结果（不经过 LLM 生成）。"""
     entities = await _extract_entities(question, llm)
-    logger.info(f"GraphRAG 实体提取: {entities}")
+    entity_count = sum(
+        len(value) for value in entities.values() if isinstance(value, list)
+    )
+    logger.info("graph_entity_extraction_finished | count={}", entity_count)
 
     error_hint = ""
     for attempt in range(MAX_CYPHER_RETRIES + 1):
         cypher = await _generate_cypher(question, entities, llm, error_hint)
-        logger.info(f"GraphRAG Cypher (attempt {attempt + 1}): {cypher}")
+        logger.info("graph_query_generated | attempt={}", attempt + 1)
         try:
             records = await _execute_cypher(cypher, neo4j_driver)
             return records[:20]
         except Exception as e:
-            error_hint = str(e)
-            logger.warning(f"Cypher 执行失败 (attempt {attempt + 1}): {e}")
+            error_hint = type(e).__name__
+            logger.warning(
+                "graph_query_failed | attempt={} error_type={}",
+                attempt + 1,
+                type(e).__name__,
+            )
             if attempt == MAX_CYPHER_RETRIES:
-                return []
+                raise
     return []
 
 
 # 增强生成回答
-async def search_graph(
+async def search_graph_with_evidence(
     question: str,
     neo4j_driver: AsyncDriver,
     llm: BaseChatModel,
     role: str = "patient",
-) -> str:
-    """GraphRAG 完整流程：实体提取 → NL2Cypher（带重试）→ LLM 整合。"""
+) -> ToolPayload:
+    """GraphRAG 完整流程，并显式返回图记录数量。"""
     records = await search_graph_raw(question, neo4j_driver, llm)
 
     if not records:
-        return "知识图谱中未找到与您问题相关的信息。"
+        return ToolPayload(
+            content="知识图谱中未找到与您问题相关的信息。",
+            evidence_count=0,
+        )
 
     graph_result = json.dumps(records, ensure_ascii=False, indent=2)
     prompt = GRAPH_QA_PROMPT.format(
         question=question, graph_result=graph_result, role=role,
     )
     response = await llm.ainvoke([SystemMessage(content=prompt)])
-    return response.content
+    return ToolPayload(content=response.content, evidence_count=len(records))
+
+
+async def search_graph(
+    question: str,
+    neo4j_driver: AsyncDriver,
+    llm: BaseChatModel,
+    role: str = "patient",
+) -> str:
+    """兼容旧调用方：只返回 GraphRAG 的用户可见字符串。"""
+    payload = await search_graph_with_evidence(
+        question=question,
+        neo4j_driver=neo4j_driver,
+        llm=llm,
+        role=role,
+    )
+    return str(payload.content)

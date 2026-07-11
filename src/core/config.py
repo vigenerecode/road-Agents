@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings
 class Settings(BaseSettings):
     APP_NAME: str = "tiangong-agent"
     APP_ENV: str = "dev"
-    APP_DEBUG: bool = True
+    APP_DEBUG: bool = False
 
     DB_HOST: str = "localhost"
     DB_PORT: int = 5432

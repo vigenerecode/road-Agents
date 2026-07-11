@@ -12,7 +12,7 @@ import pytest
 
 from src.agents.knowledge.tool_executor import ToolExecutor
 from src.agents.knowledge.tool_registry import ToolRegistry
-from src.agents.knowledge.tool_specs import ToolResult, ToolSpec
+from src.agents.knowledge.tool_specs import ToolPayload, ToolResult, ToolSpec
 
 
 def _spec(name: str, handler, **kwargs) -> ToolSpec:
@@ -66,6 +66,42 @@ async def test_success_returns_content_and_latency():
     assert result.ok is True
     assert result.content == "answer: 发烧"
     assert result.latency_ms is not None
+
+
+async def test_executor_preserves_explicit_empty_evidence():
+    """执行成功但零命中必须保留为显式空证据，不能靠状态文案 truthiness。"""
+
+    async def handler(_args):
+        return ToolPayload(
+            content="当前知识库中未找到相关内容。",
+            evidence_count=0,
+        )
+
+    registry = ToolRegistry()
+    registry.register(_spec("empty_docs", handler))
+
+    result = await registry.dispatch("empty_docs", {"question": "q"})
+
+    assert result.ok is True
+    assert result.content == "当前知识库中未找到相关内容。"
+    assert result.evidence_count == 0
+    assert result.has_evidence is False
+
+
+async def test_executor_treats_legacy_text_evidence_as_unknown_and_unsafe():
+    """没有显式 evidence_count 的旧字符串结果不得被推断为证据。"""
+
+    async def handler(_args):
+        return "legacy answer"
+
+    registry = ToolRegistry()
+    registry.register(_spec("legacy", handler))
+
+    result = await registry.dispatch("legacy", {"question": "q"})
+
+    assert result.ok is True
+    assert result.evidence_count is None
+    assert result.has_evidence is False
 
 
 async def test_timeout_returns_structured_error():

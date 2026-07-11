@@ -5,12 +5,17 @@ from langchain.tools import ToolRuntime
 
 from src.agents.inquiry.graph import build_inquiry_deps, run_inquiry
 from src.agents.inquiry.state import InquiryPhase
-from src.agents.workers.drug_agent import get_drug_agent
 from src.agents.workers.inquiry_agent import handle_handoff
 from src.agents.workers.knowledge_agent import answer_knowledge_question
 from src.agents.workers.operation_agent import get_operation_agent
 from src.agents.workers.report_agent import get_report_agent
 from src.infra.redis_cache import get_checkpointer_redis
+
+
+DRUG_AGENT_DISABLED_MESSAGE = (
+    "药物咨询功能正在接入受控证据路径，当前无法提供具体用药结论。"
+    "请携带药品清单咨询医生或药师；如出现呼吸困难、意识异常等紧急情况，请立即就医。"
+)
 
 
 @dataclass
@@ -34,8 +39,6 @@ async def call_inquiry_agent(message: str, runtime: ToolRuntime[UserContext]) ->
     # 获取当前会话 ID 和用户 ID
     session_id = runtime.context.session_id
     user_id = runtime.context.user_id
-    print("🔧工具调用 call_inquiry_agent :", session_id, message)
-
     deps = build_inquiry_deps()
 
     # 首轮：初始化空状态，执行第一轮问诊; 调用工作流
@@ -86,15 +89,13 @@ async def call_report_agent(message: str) -> str:
 @tool
 async def call_drug_agent(message: str) -> str:
     """
-    调用药物Agent，进行药物推荐、药物交互检测或处方审查。
-    适用场景：询问用什么药、多种药物能否同服、处方是否安全时。
+    药物咨询安全阻断入口。
+    当前尚未接入受控 Evidence 路径，不执行模型推荐、交互判断或处方结论；
+    对所有用药问题只返回固定安全说明。
     message: 患者的用药问题或处方信息。
     """
-    agent = get_drug_agent()
-    result = await agent.ainvoke(
-        {"messages": [{"role": "user", "content": message}]}
-    )
-    return result["messages"][-1].content
+    _ = message
+    return DRUG_AGENT_DISABLED_MESSAGE
 
 
 @tool

@@ -45,9 +45,10 @@ async def save_feedback(
     await db.commit()
     row = result.fetchone()
     feedback_id = row[0] if row else 0
+    logged_rating = rating if rating in (-1, 0, 1) else "invalid"
     logger.bind(audit=True).info(
-        f"knowledge_feedback | user={user_id} | rating={rating} | "
-        f"question={question[:60]} | comment={comment[:60]}"
+        "knowledge_feedback_saved | rating={}",
+        logged_rating,
     )
     return feedback_id
 

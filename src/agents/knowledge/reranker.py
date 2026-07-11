@@ -43,7 +43,10 @@ async def rerank_docs(
         )
 
         if response.status_code != 200:
-            logger.warning(f"Reranker 调用失败: {response.message}")
+            logger.warning(
+                "reranker_failed | status_code={}",
+                response.status_code,
+            )
             return documents[:top_k]
 
         reranked = []
@@ -59,5 +62,8 @@ async def rerank_docs(
         logger.warning("dashscope 未安装，回退到向量距离排序")
         return documents[:top_k]
     except Exception as e:
-        logger.warning(f"Reranker 异常，回退到向量距离排序: {e}")
+        logger.warning(
+            "reranker_failed | fallback=vector_order error_type={}",
+            type(e).__name__,
+        )
         return documents[:top_k]

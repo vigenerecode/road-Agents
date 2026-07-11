@@ -32,7 +32,7 @@ def ensure_bucket_exists() -> None:
     确保桶的存在，如果不存在则创建。
     """
     b = _minio_client.bucket_exists(settings.MINIO_BUCKET)
-    logger.info(f"检查桶 {settings.MINIO_BUCKET} 是否存在：{b}")
+    logger.info("minio_bucket_checked | exists={}", b)
     if not b:
         _minio_client.make_bucket(bucket_name=settings.MINIO_BUCKET)
 
@@ -74,7 +74,10 @@ def download_file(object_name: str) -> bytes:
     try:
         return resp.read()
     except Exception as e:
-        logger.error(f"下载文件 {object_name} 失败：{e}")
+        logger.error(
+            "minio_download_failed | error_type={}",
+            type(e).__name__,
+        )
         raise e
     finally:
         resp.close() # 关闭响应流
@@ -90,4 +93,4 @@ def delete_object(object_name: str) -> None:
 
     _minio_client.remove_object(bucket_name=settings.MINIO_BUCKET,
                              object_name=object_name)
-    logger.info(f"删除文件 {object_name} 成功")
+    logger.info("minio_delete_succeeded")

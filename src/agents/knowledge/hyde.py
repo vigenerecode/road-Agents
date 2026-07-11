@@ -24,8 +24,11 @@ async def generate_hyde_embedding(
     try:
         response = await llm.ainvoke([SystemMessage(content=prompt)])
         hypothetical_doc = response.content.strip()
-        logger.debug(f"HyDE 假设文档: {hypothetical_doc[:100]}...")
+        logger.debug("hyde_generation_succeeded")
         return await embedding_model.aembed_query(hypothetical_doc)
     except Exception as e:
-        logger.warning(f"HyDE 生成失败，回退到原始查询向量: {e}")
+        logger.warning(
+            "hyde_generation_failed | fallback=original_query error_type={}",
+            type(e).__name__,
+        )
         return await embedding_model.aembed_query(question)

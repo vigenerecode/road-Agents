@@ -23,6 +23,10 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.agents.knowledge.evidence_critic import review_evidence
 from src.agents.knowledge.react_prompts import REACT_SYSTEM_PROMPT, build_tools_desc
+from src.agents.knowledge.safety import (
+    INSUFFICIENT_EVIDENCE_MESSAGE,
+    MAX_STEPS_SAFETY_MESSAGE,
+)
 from src.agents.knowledge.tool_registry import ToolRegistry
 from src.infra.agent_trace import AgentTracer
 
@@ -65,10 +69,13 @@ class ReActToolRunner:
         try:
             return await self._run_inner(question)
         except Exception as e:  # noqa: BLE001 - 顶层兜底，保证 run() 永不抛
-            logger.warning(f"ReAct run 未预期异常，安全兜底: {e}")
+            logger.warning(
+                "react_run_failed | error_type={}",
+                type(e).__name__,
+            )
             self.tracer.record(
                 node="run", status="failed",
-                observation_summary=f"未预期异常: {e}",
+                event_code="RUN_UNEXPECTED_ERROR",
             )
             return self._finish(
                 "抱歉，系统处理时出现异常，请稍后再试。",
@@ -90,6 +97,7 @@ class ReActToolRunner:
         tool_calls: list[str] = []
         successful_evidence_count = 0
         failed_tool_count = 0
+        empty_tool_count = 0
 
         for step in range(1, self.max_steps + 1):
             action = await self._decide(messages)
@@ -98,7 +106,7 @@ class ReActToolRunner:
             if action is None:
                 self.tracer.record(
                     node="decide", status="failed",
-                    observation_summary="LLM 未输出可解析的 JSON action",
+                    event_code="DECISION_PARSE_FAILED",
                 )
                 return self._finish(
                     "抱歉，我暂时无法处理这个问题，请换一种问法。",
@@ -106,8 +114,6 @@ class ReActToolRunner:
                 )
 
             act_type = action.get("action")
-            thought = action.get("thought")
-
             # 最终回答
             if act_type == "final_answer":
                 answer = str(action.get("answer") or "").strip() or "未能生成有效回答。"
@@ -120,6 +126,7 @@ class ReActToolRunner:
                         len(set(tool_calls)) < available_tool_count
                     ),
                     steps_remaining=self.max_steps - step,
+                    empty_tool_count=empty_tool_count,
                 )
                 critic_status = {
                     "finalize": "ok",
@@ -129,9 +136,7 @@ class ReActToolRunner:
                 self.tracer.record(
                     node="evidence_critic",
                     status=critic_status,
-                    observation_summary=(
-                        f"action={decision.action}; {decision.reason}"
-                    ),
+                    event_code=f"EVIDENCE_{decision.action.upper()}",
                 )
                 if decision.action == "retrieve_more":
                     messages.append(HumanMessage(content=(
@@ -140,12 +145,16 @@ class ReActToolRunner:
                     continue
                 if decision.action == "safe_fallback":
                     return self._finish(
-                        "当前工具未能提供足够证据，暂时无法给出可靠回答。",
+                        INSUFFICIENT_EVIDENCE_MESSAGE,
                         step,
                         "insufficient_evidence",
                         tool_calls,
                     )
-                self.tracer.record(node="final_answer", thought=thought, status="ok")
+                self.tracer.record(
+                    node="final_answer",
+                    status="ok",
+                    event_code="FINAL_ANSWER",
+                )
                 return self._finish(answer, step, "final_answer", tool_calls)
 
             # 工具调用
@@ -155,10 +164,11 @@ class ReActToolRunner:
 
                 # 未注册工具：拒绝，回填 observation 让模型换工具
                 if not self.registry.has(tool_name):
-                    obs = f"工具 {tool_name} 不存在，请从可用工具列表中选择。"
+                    obs = "所选工具不存在，请从可用工具列表中选择。"
                     self.tracer.record(
-                        node="tool_call", thought=thought, tool_name=tool_name,
-                        arguments=arguments, status="rejected", observation_summary=obs,
+                        node="tool_call",
+                        status="rejected",
+                        event_code="TOOL_UNKNOWN",
                     )
                     messages.append(HumanMessage(content=f"observation: {obs}"))
                     continue
@@ -171,8 +181,10 @@ class ReActToolRunner:
                         f"请换一个工具或换一种问法，或据现有信息给出 final_answer。"
                     )
                     self.tracer.record(
-                        node="tool_call", thought=thought, tool_name=tool_name,
-                        arguments=arguments, status="skipped", observation_summary=obs,
+                        node="tool_call",
+                        tool_name=tool_name,
+                        status="skipped",
+                        event_code="TOOL_DUPLICATE",
                     )
                     messages.append(HumanMessage(content=f"observation: {obs}"))
                     continue
@@ -181,34 +193,51 @@ class ReActToolRunner:
 
                 # 执行（走 Registry：超时/重试/降级/异常隔离）
                 result = await self.registry.dispatch(tool_name, arguments)
-                if result.ok and str(result.content or "").strip():
+                if result.has_evidence:
                     successful_evidence_count += 1
-                else:
+                elif not result.ok:
                     failed_tool_count += 1
+                else:
+                    empty_tool_count += 1
                 self.tracer.record(
-                    node="tool_call", thought=thought, tool_name=tool_name,
-                    arguments=arguments, result=result,
+                    node="tool_call",
+                    tool_name=tool_name,
+                    result=result,
+                    event_code=(
+                        "TOOL_EVIDENCE"
+                        if result.has_evidence
+                        else "TOOL_EMPTY" if result.ok else "TOOL_FAILED"
+                    ),
                 )
                 observation = (
                     str(result.content) if result.ok
-                    else f"工具调用失败（{result.error_type}）：{result.error_message}"
+                    else f"工具调用失败（{result.error_type or 'ToolExecutionError'}）"
                 )
                 messages.append(HumanMessage(content=f"observation: {observation}"))
                 continue
 
             # 未知 action 类型：记 trace 并终止
             self.tracer.record(
-                node="decide", thought=thought, status="failed",
-                observation_summary=f"未知 action 类型: {act_type}",
+                node="decide",
+                status="failed",
+                event_code="DECISION_UNKNOWN_ACTION",
             )
             return self._finish(
                 "抱歉，我暂时无法处理这个问题。", step, "bad_action", tool_calls,
             )
 
-        # 步数耗尽仍未 final_answer：强制收尾，基于已有 observation 让 LLM 总结
-        answer = await self._force_summary(messages)
-        self.tracer.record(node="force_summary", status="ok")
-        return self._finish(answer, self.max_steps, "max_steps", tool_calls)
+        # 步数耗尽仍未 final_answer：禁止再次调用模型生成无门禁的确定性总结。
+        self.tracer.record(
+            node="max_steps",
+            status="failed",
+            event_code="MAX_STEPS_REACHED",
+        )
+        return self._finish(
+            MAX_STEPS_SAFETY_MESSAGE,
+            self.max_steps,
+            "max_steps",
+            tool_calls,
+        )
 
     async def _decide(self, messages: list) -> dict | None:
         """调用 LLM 生成下一步 action，解析为 dict；解析失败返回 None。"""
@@ -240,20 +269,6 @@ class ReActToolRunner:
             return action if isinstance(action, dict) else None
         except json.JSONDecodeError:
             return None
-
-    async def _force_summary(self, messages: list) -> str:
-        """步数耗尽时，让 LLM 基于已有 observation 直接给出回答。"""
-        messages.append(HumanMessage(content=(
-            "已达到最大工具调用步数。请基于以上 observation 直接给出最终回答，"
-            "不要再调用工具；若证据不足，请如实说明。"
-        )))
-        try:
-            response = await self.llm.ainvoke(messages)
-            text = response.content if hasattr(response, "content") else str(response)
-            return text.strip() or "根据已检索的信息，暂时无法给出确定回答。"
-        except Exception as e:  # noqa: BLE001
-            logger.warning(f"force_summary 失败: {e}")
-            return "根据已检索的信息，暂时无法给出确定回答。"
 
     def _finish(
         self, answer: str, steps: int, stop_reason: str, tool_calls: list[str],

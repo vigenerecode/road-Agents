@@ -26,10 +26,14 @@ async def _parse_with_mineru(file_path: str, file_name: str) -> str | None:
         from src.agents.knowledge.mineru_client import parse_document
         md_text = await parse_document(file_path, file_name)
         if md_text and len(md_text.strip()) > 10:
-            logger.info(f"MinerU 解析成功: {file_name} ({len(md_text)} chars)")
+            char_count = len(md_text)
+            logger.info("document_parse_succeeded | chars={}", char_count)
             return md_text
     except Exception as e:
-        logger.warning(f"MinerU 解析失败，回退到 LlamaIndex: {e}")
+        logger.warning(
+            "document_parse_failed | fallback=llamaindex error_type={}",
+            type(e).__name__,
+        )
     return None
 
 
@@ -110,7 +114,7 @@ async def ingest_file(
         splitter = SentenceSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
         nodes = splitter.get_nodes_from_documents(documents)
         if not nodes:
-            logger.warning(f"文档 '{doc_name}' 解析后无内容")
+            logger.warning("document_parse_empty")
             return 0
         texts = [node.get_content() for node in nodes]
         pages = []
@@ -146,7 +150,8 @@ async def ingest_file(
             })
 
     vector_store.upsert(collection_name=COLLECTION_NAME, rows=all_data)
-    logger.info(f"文档 '{doc_name}' 导入完成，共 {len(all_data)} 个分块")
+    chunk_count = len(all_data)
+    logger.info("document_ingestion_finished | chunk_count={}", chunk_count)
     return len(all_data)
 
 # sql 数据入向量库

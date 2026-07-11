@@ -33,7 +33,7 @@ async def load_patient_context(
         )
         patient = patient_result.scalar_one_or_none()
         if not patient:
-            logger.warning(f"患者 ID {patient_id} 不存在")
+            logger.warning("patient_context_not_found")
             return PatientContext()
 
         # 解析既往病史和过敏史（数据库中用逗号分隔存储）
@@ -68,7 +68,10 @@ async def load_patient_context(
             medical_history=medical_history,
         )
     except Exception as e:
-        logger.error(f"加载患者上下文失败: {e}")
+        logger.error(
+            "patient_context_load_failed | error_type={}",
+            type(e).__name__,
+        )
         return PatientContext()
     finally:
         if _own_session:
@@ -116,11 +119,14 @@ async def save_consultation_record(
         db.add(consultation)
         await db.commit()
         await db.refresh(consultation)
-        logger.info(f"问诊记录已保存，ID={consultation.id}")
+        logger.info("consultation_record_saved")
         return consultation.id
     except Exception as e:
         await db.rollback()
-        logger.error(f"保存问诊记录失败: {e}")
+        logger.error(
+            "consultation_record_save_failed | error_type={}",
+            type(e).__name__,
+        )
         return None
     finally:
         if _own_session:

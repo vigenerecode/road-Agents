@@ -60,12 +60,16 @@ async def extract_and_normalize_symptoms(
             [SystemMessage(content=prompt)]
         )
         symptoms = [s.strip() for s in result.symptoms if s.strip()]
-        logger.debug(f"LLM 提取症状: {symptoms}")
+        symptom_count = len(symptoms)
+        logger.debug("symptom_extraction_finished | count={}", symptom_count)
         return symptoms
     except Exception as e:
         # with_structured_output 在极少数情况下仍可能失败（如模型不支持 function calling）
         # 此时静默降级，返回空列表，由后续层处理
-        logger.warning(f"LLM 结构化输出失败，降级为空列表: {e}")
+        logger.warning(
+            "symptom_extraction_failed | error_type={}",
+            type(e).__name__,
+        )
         return []
 
 
@@ -85,7 +89,13 @@ async def match_symptoms_in_neo4j(
         matched_set = {r["name"] for r in records}
     matched = [s for s in symptoms if s in matched_set]
     unmatched = [s for s in symptoms if s not in matched_set]
-    logger.debug(f"Neo4j 精确匹配: 命中={matched}, 未命中={unmatched}")
+    matched_count = len(matched)
+    unmatched_count = len(unmatched)
+    logger.debug(
+        "symptom_exact_match_finished | matched_count={} unmatched_count={}",
+        matched_count,
+        unmatched_count,
+    )
     return matched, unmatched
 
 
@@ -121,13 +131,19 @@ async def semantic_match_symptoms(
                 if score >= SIMILARITY_THRESHOLD:
                     std_name = top_hit["name"]
                     mapped[symptom] = std_name
-                    logger.debug(f"语义映射: '{symptom}' → '{std_name}' (score={score:.3f})")
+                    logger.debug(
+                        "symptom_semantic_match | score={:.3f}",
+                        score,
+                    )
                 else:
                     still_unmatched.append(symptom)
             else:
                 still_unmatched.append(symptom)
         except Exception as e:
-            logger.warning(f"Milvus 语义匹配失败 '{symptom}': {e}")
+            logger.warning(
+                "symptom_semantic_match_failed | error_type={}",
+                type(e).__name__,
+            )
             still_unmatched.append(symptom)
     return mapped, still_unmatched
 

@@ -17,7 +17,7 @@ import time
 
 from loguru import logger
 
-from src.agents.knowledge.tool_specs import ToolResult, ToolSpec
+from src.agents.knowledge.tool_specs import ToolPayload, ToolResult, ToolSpec
 
 
 class ToolExecutor:
@@ -41,16 +41,23 @@ class ToolExecutor:
 
         for attempt in range(max_attempts):
             try:
-                content = await asyncio.wait_for(
+                payload = await asyncio.wait_for(
                     spec.handler(arguments),
                     timeout=spec.timeout_seconds,
                 )
+                if isinstance(payload, ToolPayload):
+                    content = payload.content
+                    evidence_count = payload.evidence_count
+                else:
+                    content = payload
+                    evidence_count = None
                 elapsed_ms = int((time.perf_counter() - start) * 1000)
                 return ToolResult.success(
                     tool_name=spec.name,
                     content=content,
                     latency_ms=elapsed_ms,
                     retry_count=attempt,
+                    evidence_count=evidence_count,
                 )
             except asyncio.TimeoutError:
                 elapsed_ms = int((time.perf_counter() - start) * 1000)
@@ -68,7 +75,12 @@ class ToolExecutor:
             except Exception as e:  # noqa: BLE001 - 异常隔离，统一转 ToolResult
                 last_error = e
                 logger.warning(
-                    f"工具 {spec.name} 执行失败 (attempt {attempt + 1}/{max_attempts}): {e}"
+                    "tool_execution_failed | tool={} attempt={} max_attempts={} "
+                    "error_type={}",
+                    spec.name,
+                    attempt + 1,
+                    max_attempts,
+                    type(e).__name__,
                 )
                 # 若还有重试机会，按指数退避 sleep 后重试
                 if attempt < max_attempts - 1:

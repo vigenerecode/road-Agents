@@ -1,12 +1,12 @@
 from types import SimpleNamespace
 
 import pytest
-from langchain_core.messages import AIMessage
 from langchain.tools import ToolRuntime
 
 from src.agents.tools import worker_tools
 from src.agents.tools.worker_tools import UserContext, call_knowledge_agent
 from src.agents.knowledge.tools import KnowledgeDeps, build_knowledge_tools
+from src.agents.knowledge.safety import INSUFFICIENT_EVIDENCE_MESSAGE
 from src.agents.workers import knowledge_agent
 
 
@@ -51,22 +51,18 @@ async def test_answer_knowledge_question_routes_to_react(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_answer_knowledge_question_routes_to_framework(monkeypatch):
-    captured = {}
+async def test_answer_knowledge_question_framework_mode_fails_closed(monkeypatch):
+    called = False
 
-    class FakeAgent:
-        async def ainvoke(self, payload):
-            captured["payload"] = payload
-            return {"messages": [AIMessage(content="framework answer")]}
-
-    def _fake_create_knowledge_agent(**kwargs):
-        captured["create_kwargs"] = kwargs
-        return FakeAgent()
+    def _forbidden_create_knowledge_agent(**_kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("framework model must not be created")
 
     monkeypatch.setattr(
         knowledge_agent,
         "create_knowledge_agent",
-        _fake_create_knowledge_agent,
+        _forbidden_create_knowledge_agent,
     )
 
     answer = await knowledge_agent.answer_knowledge_question(
@@ -78,15 +74,34 @@ async def test_answer_knowledge_question_routes_to_framework(monkeypatch):
         mode="framework",
     )
 
-    assert answer == "framework answer"
-    assert captured["create_kwargs"] == {
-        "db_session": "db",
-        "user_id": "u2",
-        "role": "patient",
-    }
-    assert captured["payload"] == {
-        "messages": [{"role": "user", "content": "糖尿病是什么？"}]
-    }
+    assert answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert called is False
+
+
+@pytest.mark.parametrize("entrypoint", ["create_knowledge_agent", "get_knowledge_agent"])
+def test_legacy_framework_public_entrypoints_are_disabled(monkeypatch, entrypoint):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("legacy framework model construction must not be reached")
+
+    monkeypatch.setattr(knowledge_agent, "_build_deps", forbidden)
+    monkeypatch.setattr(knowledge_agent, "ChatDeepSeek", forbidden)
+    monkeypatch.setattr(knowledge_agent, "create_agent", forbidden, raising=False)
+    monkeypatch.setattr(knowledge_agent, "_knowledge_agent", None, raising=False)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        if entrypoint == "create_knowledge_agent":
+            knowledge_agent.create_knowledge_agent(
+                db_session="db",
+                user_id="u1",
+                role="patient",
+            )
+        else:
+            knowledge_agent.get_knowledge_agent()
+
+    assert str(exc_info.value) == (
+        "Knowledge framework Agent 尚未接入受控证据路径，"
+        "legacy framework 模式已禁用。"
+    )
 
 
 @pytest.mark.asyncio
@@ -147,8 +162,9 @@ async def test_run_knowledge_react_records_mode_start(monkeypatch):
     assert captured["events"][0] == {
         "node": "runner_start",
         "status": "ok",
-        "observation_summary": "mode=react",
+        "event_code": "REACT_MODE",
     }
+    assert captured["tracer_kwargs"] == {}
 
 
 def _tool_runtime(context: UserContext) -> ToolRuntime:

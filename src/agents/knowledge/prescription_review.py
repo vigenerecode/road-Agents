@@ -14,6 +14,8 @@ from src.agents.knowledge.prompts import (
 )
 from src.agents.knowledge.doc_rag import search_docs_raw, format_doc_context
 from src.agents.knowledge.graph_rag import search_graph_raw
+from src.agents.knowledge.safety import INSUFFICIENT_EVIDENCE_MESSAGE
+from src.agents.knowledge.tool_specs import ToolPayload
 from src.infra.vector_store import ChromaVectorStore
 
 
@@ -27,7 +29,10 @@ async def _parse_prescription(question: str, llm: BaseChatModel) -> dict:
             content = content.split("```")[1].lstrip("json").strip()
         return json.loads(content)
     except Exception as e:
-        logger.warning(f"处方解析失败: {e}")
+        logger.warning(
+            "prescription_parse_failed | error_type={}",
+            type(e).__name__,
+        )
         return {"drugs": [], "patient_info": {"allergies": [], "diseases": []}}
 
 
@@ -52,6 +57,7 @@ async def _check_dosage(
         "input_dosage": dosage,
         "reference": context[:500],
         "source": hits[0]["doc_name"] if hits else "无",
+        "evidence_count": len(hits),
     }
 
 
@@ -62,7 +68,13 @@ async def _check_interaction(
 ) -> dict:
     """配伍校验：查药物间相互作用。"""
     if len(drug_names) < 2:
-        return {"type": "interaction", "drugs": drug_names, "result": "单药无需配伍校验", "records": []}
+        return {
+            "type": "interaction",
+            "drugs": drug_names,
+            "result": "单药无需配伍校验",
+            "records": [],
+            "evidence_count": 0,
+        }
 
     query = f"{'、'.join(drug_names)} 之间是否有药物相互作用或配伍禁忌"
 
@@ -73,6 +85,7 @@ async def _check_interaction(
         "drugs": drug_names,
         "records": records[:10],
         "result": json.dumps(records[:10], ensure_ascii=False) if records else "知识图谱中未发现配伍禁忌记录",
+        "evidence_count": len(records[:10]),
     }
 
 
@@ -133,6 +146,7 @@ async def _check_allergy(
             f"发现过敏风险：{json.dumps(conflicts, ensure_ascii=False)}"
             if conflicts else "未发现过敏冲突"
         ),
+        "evidence_count": len(conflicts),
     }
 
 
@@ -144,22 +158,24 @@ async def _check_duplicate(drug_list: list[dict]) -> dict:
         if name:
             categories.setdefault(name, []).append(name)
     duplicates = {k: v for k, v in categories.items() if len(v) > 1}
+    duplicate_count = sum(len(items) - 1 for items in duplicates.values())
 
     # 只要 categories 中有重复，就认为有重复用药
     return {
         "type": "duplicate",
         "duplicates": duplicates,
         "result": f"重复用药：{duplicates}" if duplicates else "未发现重复用药",
+        "evidence_count": duplicate_count,
     }
 
 
-async def review_prescription(
+async def review_prescription_with_evidence(
     question: str,
     llm: BaseChatModel,
     embedding_model: Embeddings,
     vector_store: ChromaVectorStore,
     neo4j_driver: AsyncDriver,
-) -> str:
+) -> ToolPayload:
     """
     处方审核完整流程：
     解析处方 → 并行校验（剂量/配伍/过敏/重复）→ LLM 生成审核报告。
@@ -169,7 +185,10 @@ async def review_prescription(
     patient = prescription.get("patient_info", {})
 
     if not drugs:
-        return "未能从您的描述中识别出具体药品信息，请提供药品名称、剂量等详细信息。"
+        return ToolPayload(
+            content="未能从您的描述中识别出具体药品信息，请提供药品名称、剂量等详细信息。",
+            evidence_count=0,
+        )
 
     drug_names = [d["name"] for d in drugs if d.get("name")]
     allergies = patient.get("allergies", []) or []
@@ -195,16 +214,30 @@ async def review_prescription(
     check_results = []
     for (check_name, _), result in zip(tasks, gathered):
         if isinstance(result, Exception):
-            logger.warning(f"处方审核检查失败 ({check_name}): {result}")
+            logger.warning(
+                "prescription_check_failed | check={} error_type={}",
+                check_name,
+                type(result).__name__,
+            )
             check_results.append({
                 "type": "check_error",
                 "check": check_name,
                 "result": "该检查暂时失败，报告中需提示人工复核",
                 "error_type": result.__class__.__name__,
-                "error_message": str(result),
             })
         else:
             check_results.append(result)
+
+    evidence_count = sum(
+        result.get("evidence_count", 0)
+        for result in check_results
+        if isinstance(result, dict)
+    )
+    if evidence_count == 0:
+        return ToolPayload(
+            content=INSUFFICIENT_EVIDENCE_MESSAGE,
+            evidence_count=0,
+        )
 
     results_str = json.dumps(
         check_results, ensure_ascii=False, indent=2, default=str,
@@ -215,4 +248,27 @@ async def review_prescription(
         prescription=prescription_str, check_results=results_str,
     )
     response = await llm.ainvoke([SystemMessage(content=prompt)])
-    return response.content
+    return ToolPayload(
+        content=response.content,
+        evidence_count=evidence_count,
+    )
+
+
+async def review_prescription(
+    question: str,
+    llm: BaseChatModel,
+    embedding_model: Embeddings,
+    vector_store: ChromaVectorStore,
+    neo4j_driver: AsyncDriver,
+) -> str:
+    """兼容旧调用方：只返回处方审核的用户可见字符串。"""
+    payload = await review_prescription_with_evidence(
+        question=question,
+        llm=llm,
+        embedding_model=embedding_model,
+        vector_store=vector_store,
+        neo4j_driver=neo4j_driver,
+    )
+    if payload.evidence_count == 0:
+        return INSUFFICIENT_EVIDENCE_MESSAGE
+    return str(payload.content)

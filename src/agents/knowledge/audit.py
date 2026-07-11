@@ -20,13 +20,20 @@ class QueryAuditLog:
         duration_ms: float,
         hallucination_check: dict | None = None,
     ) -> None:
+        _ = user_id, question, answer_preview
+        grounded = (
+            hallucination_check.get("is_grounded", "N/A")
+            if hallucination_check
+            else "N/A"
+        )
         logger.bind(audit=True).info(
-            "knowledge_query | "
-            f"user={user_id} | role={role} | intent={intent} | "
-            f"channels={channels} | duration={duration_ms:.0f}ms | "
-            f"grounded={hallucination_check.get('is_grounded', 'N/A') if hallucination_check else 'N/A'} | "
-            f"question={question[:80]} | "
-            f"answer={answer_preview[:80]}"
+            "knowledge_query | role={} | intent={} | channels={} | "
+            "duration_ms={:.0f} | grounded={}",
+            role,
+            intent,
+            channels,
+            duration_ms,
+            grounded,
         )
 
 

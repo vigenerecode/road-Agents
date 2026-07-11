@@ -7,7 +7,7 @@
     python scripts/replay_trace.py --list        # 列出所有 trace
 
 输出形如：
-    Trace: 20260709-kn-a1b2c3  (session=u1:s1, user=u1)
+    Trace: 20260709-kn-a1b2c3
     Step 1  tool_call        doc_rag_search        ok       820ms
     Step 2  evidence_critic  -                     skipped  -       建议换 graph_rag_search
     Step 3  tool_call        graph_rag_search      ok       640ms   (fallback_from=doc_rag_search)
@@ -21,7 +21,19 @@ import json
 import os
 import sys
 
+if __package__ in (None, ""):
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+
+from src.infra.agent_trace import sanitize_trace_event, sanitize_trace_id
+
 TRACE_DIR = os.path.join("data", "traces")
+TRACE_REPLAY_ERROR = "TRACE_REPLAY_ERROR"
+
+
+class TraceReplayError(Exception):
+    """Stable, non-sensitive trace replay failure."""
 
 
 def _resolve_path(trace_id_or_path: str, trace_dir: str = TRACE_DIR) -> str:
@@ -38,49 +50,62 @@ def load_trace(trace_id_or_path: str, trace_dir: str = TRACE_DIR) -> list[dict]:
     """读取一条 trace 的全部事件（按 step 升序）。接受 trace_id 或 jsonl 路径。
 
     trace_dir 允许指定非默认目录（供测试或多环境读取）。
-    文件不存在时抛 FileNotFoundError（供测试/调用方处理）；
-    命令行入口 replay() 会捕获并友好退出。
+    文件、权限或 JSON 错误统一抛 TraceReplayError，不携带原始路径或内容；
+    命令行入口 replay() 会转成固定错误码并退出。
     """
     path = _resolve_path(trace_id_or_path, trace_dir)
     if not os.path.exists(path):
-        raise FileNotFoundError(f"trace 文件不存在: {path}")
+        raise TraceReplayError from None
     events: list[dict] = []
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                events.append(json.loads(line))
-    events.sort(key=lambda e: e.get("step", 0))
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    event = json.loads(line)
+                    if isinstance(event, dict):
+                        events.append(sanitize_trace_event(event))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        raise TraceReplayError from None
+    events.sort(key=lambda e: e["step"])
     return events
 
 
-def _list_traces() -> None:
-    if not os.path.isdir(TRACE_DIR):
-        print(f"暂无 trace 目录: {TRACE_DIR}")
-        return
-    files = sorted(f for f in os.listdir(TRACE_DIR) if f.endswith(".jsonl"))
+def _list_traces() -> bool:
+    try:
+        if not os.path.isdir(TRACE_DIR):
+            print(f"暂无 trace 目录: {TRACE_DIR}")
+            return True
+        files = sorted(f for f in os.listdir(TRACE_DIR) if f.endswith(".jsonl"))
+    except OSError:
+        print(TRACE_REPLAY_ERROR, file=sys.stderr)
+        return False
     if not files:
         print("暂无 trace 记录。")
-        return
+        return True
     print(f"共 {len(files)} 条 trace:")
     for f in files:
-        print(f"  {f[:-6]}")
+        trace_id = sanitize_trace_id(f[:-6]) or "redacted-trace"
+        print(f"  {trace_id}")
+    return True
 
 
 def format_trace(events: list[dict]) -> str:
     """把 trace 事件列表渲染成可读的多行文本（供 CLI 打印 / 测试断言）。"""
-    if not events:
+    safe_events = [
+        sanitize_trace_event(event)
+        for event in events
+        if isinstance(event, dict)
+    ]
+    if not safe_events:
         return "trace 为空。"
 
     lines: list[str] = []
-    head = events[0]
-    lines.append(
-        f"Trace: {head.get('trace_id')}  "
-        f"(session={head.get('session_id')}, user={head.get('user_id')})"
-    )
+    head = safe_events[0]
+    lines.append(f"Trace: {head.get('trace_id')}")
     lines.append("-" * 78)
 
-    for e in events:
+    for e in safe_events:
         step = e.get("step", "?")
         node = e.get("node", "-")
         tool = e.get("tool_name") or "-"
@@ -95,22 +120,22 @@ def format_trace(events: list[dict]) -> str:
             extra_parts.append(f"retries={e['retry_count']}")
         if e.get("error_type"):
             extra_parts.append(f"error={e['error_type']}")
-        if e.get("thought"):
-            extra_parts.append(f"thought={e['thought']}")
+        if e.get("evidence_count") is not None:
+            extra_parts.append(f"evidence={e['evidence_count']}")
+        if e.get("event_code"):
+            extra_parts.append(f"event={e['event_code']}")
         extra = ("  " + ", ".join(extra_parts)) if extra_parts else ""
 
         lines.append(
             f"Step {step:<3} {node:<16} {tool:<22} {status:<8} {latency_str:<8}{extra}"
         )
-        obs = e.get("observation_summary")
-        if obs:
-            lines.append(f"         └─ {obs}")
-
     # 汇总统计
-    total = len(events)
-    failed = sum(1 for e in events if e.get("status") in ("failed", "timeout"))
-    fallbacks = sum(1 for e in events if e.get("fallback_from"))
-    total_latency = sum(e.get("latency_ms") or 0 for e in events)
+    total = len(safe_events)
+    failed = sum(
+        1 for e in safe_events if e.get("status") in ("failed", "timeout")
+    )
+    fallbacks = sum(1 for e in safe_events if e.get("fallback_from"))
+    total_latency = sum(e.get("latency_ms") or 0 for e in safe_events)
     lines.append("-" * 78)
     lines.append(
         f"共 {total} 步 | 失败 {failed} | 降级 {fallbacks} | "
@@ -122,8 +147,8 @@ def format_trace(events: list[dict]) -> str:
 def replay(trace_id_or_path: str) -> None:
     try:
         events = load_trace(trace_id_or_path)
-    except FileNotFoundError as e:
-        print(str(e), file=sys.stderr)
+    except TraceReplayError:
+        print(TRACE_REPLAY_ERROR, file=sys.stderr)
         sys.exit(1)
     print(format_trace(events))
 
@@ -142,7 +167,8 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.list:
-        _list_traces()
+        if not _list_traces():
+            sys.exit(1)
         return
 
     target = args.file or args.trace

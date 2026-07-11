@@ -54,7 +54,7 @@ def _database_patient_id(user_id: str | None) -> int | None:
     try:
         return int(user_id)
     except (TypeError, ValueError):
-        logger.debug("用户 {} 未绑定数字 patient_id，跳过 PostgreSQL 患者查询", user_id)
+        logger.debug("database_patient_lookup_skipped | reason=non_numeric_identity")
         return None
 
 
@@ -96,7 +96,10 @@ async def _recall_long_term_memories(
             limit=settings.MEMORY_RECALL_LIMIT,
         )
     except Exception as exc:
-        logger.warning("节点①加载患者上下文 长期记忆召回失败: {}", exc)
+        logger.warning(
+            "memory_recall_failed | error_type={}",
+            type(exc).__name__,
+        )
         return existing
 
     recalled: list[LongTermMemory] = []
@@ -130,8 +133,7 @@ async def node_load_context(state: InquiryState, deps: InquiryDeps) -> dict:
         logger.debug("节点①加载患者上下文 非首轮，跳过上下文加载 (round={})", state.round)
         return {}  # 非首轮，不重复加载
 
-    logger.info("节点①加载患者上下文 开始加载患者上下文 | patient_id={} session_id={}",
-                state.patient_context.patient_id, state.session_id)
+    logger.info("inquiry_context_load_started")
 
     from src.agents.inquiry.db_queries import load_patient_context
     # 账号 user_id 作为记忆 namespace；只有数字 ID 才用于查询 HIS/PostgreSQL。
@@ -152,9 +154,16 @@ async def node_load_context(state: InquiryState, deps: InquiryDeps) -> dict:
         medical_history=patient_ctx.medical_history,
         long_term_memories=long_term_memories,
     )
-    logger.info("节点①加载患者上下文 上下文加载完成 | age={} gender={} medical_history={} allergy={}",
-                merged_ctx.age, merged_ctx.gender,
-                len(merged_ctx.medical_history), len(merged_ctx.allergy_history))
+    medical_history_count = len(merged_ctx.medical_history)
+    allergy_count = len(merged_ctx.allergy_history)
+    memory_count = len(merged_ctx.long_term_memories)
+    logger.info(
+        "inquiry_context_load_finished | medical_history_count={} "
+        "allergy_count={} memory_count={}",
+        medical_history_count,
+        allergy_count,
+        memory_count,
+    )
     return {"patient_context": merged_ctx}
 
 
@@ -186,7 +195,7 @@ async def node_check_emergency(state: InquiryState, deps: InquiryDeps) -> dict:
             content = content.split("```")[1].lstrip("json").strip()
         result = json.loads(content)
         if result.get("is_emergency"):
-            logger.warning("节点②急症识别 ⚠️ 检测到急症！原因: {}", result.get('reason', ''))
+            logger.warning("emergency_signal_detected")
             emergency_reply = (
                 "⚠️ 根据您描述的症状，这可能是紧急情况！\n\n"
                 f"原因：{result.get('reason', '存在急症风险')}\n\n"
@@ -200,7 +209,10 @@ async def node_check_emergency(state: InquiryState, deps: InquiryDeps) -> dict:
         else:
             logger.info("节点②急症识别 未检测到急症，继续正常问诊流程")
     except Exception as e:
-        logger.warning(f"急症识别解析失败: {e}")
+        logger.warning(
+            "emergency_check_failed | error_type={}",
+            type(e).__name__,
+        )
     return {}
 
 
@@ -219,7 +231,7 @@ async def node_extract_symptoms(state: InquiryState, deps: InquiryDeps) -> dict:
         logger.warning("节点③症状标准化 未找到用户消息，跳过症状提取")
         return {}
 
-    logger.info("节点③症状标准化 开始提取症状 | 用户输入: {!r}", last_user_msg[:80])
+    logger.info("symptom_normalization_started")
 
     # 等待标准化三层管线执行
     result = await normalize_symptoms(
@@ -233,8 +245,13 @@ async def node_extract_symptoms(state: InquiryState, deps: InquiryDeps) -> dict:
     new_confirmed = list(set(state.confirmed_symptoms) | set(result["all_standard"]))
     new_unmatched = list(set(state.unmatched_symptoms) | set(result["unmatched"]))
 
-    logger.info("节点③症状标准化 提取完成 | 标准化症状={} 未匹配={} 累计确认={}",
-                result["all_standard"], result["unmatched"], new_confirmed)
+    logger.info(
+        "symptom_normalization_finished | standardized_count={} "
+        "unmatched_count={} confirmed_count={}",
+        len(result["all_standard"]),
+        len(result["unmatched"]),
+        len(new_confirmed),
+    )
 
     if new_confirmed:
         return {
@@ -276,7 +293,11 @@ async def node_query_neo4j(state: InquiryState, deps: InquiryDeps) -> dict:
     节点⑤：查询 Neo4j 候选疾病。
     用已确认症状查候选疾病，补充详情，应用上下文权重。
     """
-    logger.info("节点⑤查询候选疾病 查询候选疾病 | 确认症状={}", state.confirmed_symptoms)
+    confirmed_symptom_count = len(state.confirmed_symptoms)
+    logger.info(
+        "candidate_query_started | confirmed_symptom_count={}",
+        confirmed_symptom_count,
+    )
     candidates = await query_candidate_diseases(
         confirmed_symptoms=state.confirmed_symptoms,
         neo4j_driver=deps.neo4j_driver,
@@ -286,8 +307,11 @@ async def node_query_neo4j(state: InquiryState, deps: InquiryDeps) -> dict:
         candidates = apply_context_weights(
             candidates, state.patient_context, state.denied_symptoms
         )
-        logger.info("节点⑤查询候选疾病 候选疾病 top5: {}",
-                    [(c.name, round(c.confidence, 3)) for c in candidates[:5]])
+        logger.info(
+            "candidate_query_finished | candidate_count={} top_confidence={:.3f}",
+            len(candidates),
+            candidates[0].confidence,
+        )
     else:
         logger.warning("节点⑤查询候选疾病 未找到候选疾病，将强制结束问诊")
 
@@ -321,7 +345,12 @@ async def node_ask_symptoms(state: InquiryState, deps: InquiryDeps) -> dict:
     节点⑥：生成追问话术。
     从候选疾病中选出区分度最高的 ≤3 个症状，口语化后追问用户。
     """
-    logger.info("节点⑥生成追问话术 生成追问 | round={} 已问症状={}", state.round, state.asked_symptoms)
+    asked_count = len(state.asked_symptoms)
+    logger.info(
+        "followup_generation_started | round={} asked_count={}",
+        state.round,
+        asked_count,
+    )
     pending = await get_pending_symptoms(
         candidates=state.candidate_diseases,
         confirmed_symptoms=state.confirmed_symptoms,
@@ -337,7 +366,10 @@ async def node_ask_symptoms(state: InquiryState, deps: InquiryDeps) -> dict:
         logger.info("节点⑥生成追问话术 无更多可追问症状，直接进入结论")
         return {"phase": InquiryPhase.CONCLUDE}
 
-    logger.info("节点⑥生成追问话术 本轮追问症状: {}", top_symptoms)
+    logger.info(
+        "followup_generation_selected | symptom_count={}",
+        len(top_symptoms),
+    )
     # 口语化
     human_symptoms = await humanize_symptoms(top_symptoms, deps.llm)
 
@@ -369,8 +401,11 @@ async def node_parse_answer(state: InquiryState, deps: InquiryDeps) -> dict:
         logger.debug("节点⑦解析用户回答 无用户消息或无待解析症状，跳过")
         return {}
 
-    logger.info("节点⑦解析用户回答 解析用户回答 | 待解析症状={} 用户回答={!r}",
-                state.pending_ask_symptoms, last_user_msg[:80])
+    pending_count = len(state.pending_ask_symptoms)
+    logger.info(
+        "followup_answer_parse_started | pending_count={}",
+        pending_count,
+    )
 
     prompt = PARSE_ANSWER_PROMPT.format(
         asked_symptoms=", ".join(state.pending_ask_symptoms),
@@ -389,10 +424,16 @@ async def node_parse_answer(state: InquiryState, deps: InquiryDeps) -> dict:
         new_denied = list(
             set(state.denied_symptoms) | set(parsed.get("denied", []))
         )
-        logger.info("节点⑦解析用户回答 解析结果 | 新增确认={} 新增否认={}",
-                    parsed.get("confirmed", []), parsed.get("denied", []))
+        logger.info(
+            "followup_answer_parse_finished | confirmed_count={} denied_count={}",
+            len(parsed.get("confirmed", [])),
+            len(parsed.get("denied", [])),
+        )
     except Exception as e:
-        logger.warning(f"解析用户回答失败: {e}")
+        logger.warning(
+            "followup_answer_parse_failed | error_type={}",
+            type(e).__name__,
+        )
         new_confirmed = state.confirmed_symptoms
         new_denied = state.denied_symptoms
 
@@ -423,8 +464,14 @@ async def node_conclude(state: InquiryState, deps: InquiryDeps) -> dict:
 
     top1 = candidates[0]
     suspected = [c.name for c in candidates[1:5]]
-    logger.info("节点⑧生成诊断结论 生成诊断结论 | 主诊断={} 置信度={:.3f} 科室={} 疑似={}",
-                top1.name, top1.confidence, top1.department, suspected)
+    has_department = bool(top1.department)
+    logger.info(
+        "inquiry_conclusion_started | confidence={:.3f} candidate_count={} "
+        "has_department={}",
+        top1.confidence,
+        len(candidates),
+        has_department,
+    )
 
     prompt = CONCLUSION_PROMPT.format(
         confirmed_symptoms="、".join(state.confirmed_symptoms) or "暂无",
@@ -475,8 +522,7 @@ async def node_save_record(state: InquiryState, deps: InquiryDeps) -> dict:
     # 数字账号 ID 可映射到 patients.id；其他账号仍可使用长期记忆。
     patient_id = _database_patient_id(payload.patient_id)
 
-    logger.info("节点⑨保存问诊记录 保存问诊记录 | patient_id={} diagnosis={} department={}",
-                patient_id, payload.primary_disease, payload.department)
+    logger.info("consultation_record_save_started")
 
     try:
         await save_consultation_record(
@@ -490,7 +536,10 @@ async def node_save_record(state: InquiryState, deps: InquiryDeps) -> dict:
         )
         logger.info("节点⑨保存问诊记录 问诊记录保存完成")
     except Exception as e:
-        logger.warning("节点⑨保存问诊记录 PostgreSQL 写入失败: {}", e)
+        logger.warning(
+            "consultation_record_write_failed | error_type={}",
+            type(e).__name__,
+        )
 
     # 长期记忆写回：有条件（高置信 + 非强制结束 + 有 patient_id）
     await _write_back_memory(state, deps)
@@ -527,9 +576,12 @@ async def _write_back_memory(state: InquiryState, deps: InquiryDeps) -> None:
             f"inquiry_{payload.session_id}",
             value,
         )
-        logger.info("记忆写回 已写入长期记忆 | disease={}", payload.primary_disease)
+        logger.info("memory_writeback_saved")
     except Exception as e:
-        logger.warning("记忆写回 写入失败: {}", e)
+        logger.warning(
+            "memory_writeback_failed | error_type={}",
+            type(e).__name__,
+        )
 
 
 # src/agents/inquiry/graph.py （续）
@@ -693,9 +745,11 @@ async def run_inquiry(
     # 追加用户消息
     state.messages.append(HumanMessage(content=user_message))
 
-    logger.info("▶ run_inquiry 开始 | session={} round={} entry={} user_id={}",
-                thread_id, state.round,
-                "load_context" if state.round == 0 else "parse_answer", user_id)
+    logger.info(
+        "inquiry_run_started | round={} entry={}",
+        state.round,
+        "load_context" if state.round == 0 else "parse_answer",
+    )
 
     # 执行图（dispatcher 节点会根据 round 自动路由到正确的入口）
     config = {"configurable": {"thread_id": thread_id}}
@@ -710,8 +764,12 @@ async def run_inquiry(
             reply = msg.content
             break
 
-    logger.info("◀ run_inquiry 完成 | session={} phase={} round={} reply_len={}",
-                thread_id, new_state.phase, new_state.round, len(reply))
+    logger.info(
+        "inquiry_run_finished | phase={} round={} reply_len={}",
+        new_state.phase,
+        new_state.round,
+        len(reply),
+    )
     return reply, new_state
 def build_inquiry_deps(db_session=None) -> InquiryDeps:
     """

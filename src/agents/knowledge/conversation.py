@@ -21,7 +21,10 @@ async def load_conversation_context(
         if raw:
             return json.loads(raw)
     except Exception as e:
-        logger.warning(f"加载知识对话上下文失败: {e}")
+        logger.warning(
+            "conversation_context_load_failed | error_type={}",
+            type(e).__name__,
+        )
     return []
 
 
@@ -37,7 +40,10 @@ async def save_conversation_context(
     try:
         await redis_client.set(key, json.dumps(trimmed, ensure_ascii=False), ex=CONTEXT_TTL)
     except Exception as e:
-        logger.warning(f"保存知识对话上下文失败: {e}")
+        logger.warning(
+            "conversation_context_save_failed | error_type={}",
+            type(e).__name__,
+        )
 
 
 async def append_turn(

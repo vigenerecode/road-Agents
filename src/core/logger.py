@@ -1,3 +1,4 @@
+import logging
 import sys
 from pathlib import Path
 from loguru import logger
@@ -5,7 +6,14 @@ from src.core.config import get_settings
 
 
 # 项目一启动，必须自己调用这个方法，配置好日志组件的工作规则
+def disable_uvicorn_access_log() -> None:
+    access_logger = logging.getLogger("uvicorn.access")
+    access_logger.disabled = True
+    access_logger.propagate = False
+
+
 def setup_logger() -> None:
+    disable_uvicorn_access_log()
     settings = get_settings()
     logger.remove()
 

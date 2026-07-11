@@ -20,6 +20,7 @@ def review_evidence(
     failed_tool_count: int,
     alternative_tools_available: bool,
     steps_remaining: int,
+    empty_tool_count: int = 0,
 ) -> EvidenceDecision:
     if tool_call_count == 0:
         return EvidenceDecision("finalize", "no tool call to critique")
@@ -33,12 +34,17 @@ def review_evidence(
             "retrieve_more",
             "evidence missing, try another tool",
         )
-    if failed_tool_count > 0:
+    if failed_tool_count == tool_call_count:
         return EvidenceDecision(
             "safe_fallback",
             "all attempted tools failed and no alternative remains",
         )
+    if empty_tool_count == tool_call_count:
+        return EvidenceDecision(
+            "safe_fallback",
+            "all attempted tools returned no evidence",
+        )
     return EvidenceDecision(
         "safe_fallback",
-        "tool calls produced no usable evidence",
+        "attempted tools produced no usable evidence",
     )

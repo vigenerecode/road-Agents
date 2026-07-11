@@ -55,7 +55,7 @@ async def query_candidate_diseases(
             complications=[],
         ))
 
-    logger.debug(f"Neo4j 候选疾病: {[c.name for c in candidates]}")
+    logger.debug("neo4j_candidate_query_finished | count={}", len(candidates))
     return candidates
 
 

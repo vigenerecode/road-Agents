@@ -42,9 +42,44 @@ class ChromaVectorStore:
             metadata={"hnsw:space": "cosine"},
         )
 
+    def _collection_names(self) -> set[str]:
+        names: set[str] = set()
+        for collection in self.client.list_collections():
+            name = collection if isinstance(collection, str) else collection.name
+            names.add(str(name))
+        return names
+
+    def _existing_collection(self, name: str):
+        if name not in self._collection_names():
+            return None
+        return self.client.get_collection(name=name)
+
     def health(self) -> bool:
         self.client.heartbeat()
         return True
+
+    def collection_count(self, name: str) -> int | None:
+        """返回 collection 记录数；缺失时返回 None，且绝不创建 collection。"""
+        collection = self._existing_collection(name)
+        return None if collection is None else int(collection.count())
+
+    def status(self, required_collections: tuple[str, ...] = ()) -> dict[str, Any]:
+        """返回 Chroma 存活、证据就绪和记录数量的只读状态。"""
+        self.client.heartbeat()
+        names = self._collection_names()
+        counts = {
+            name: int(self.client.get_collection(name=name).count())
+            for name in names
+        }
+        required = {name: counts.get(name) for name in required_collections}
+        ready = all(count is not None and count > 0 for count in required.values())
+        return {
+            "ok": True,
+            "ready": ready,
+            "collection_count": len(names),
+            "record_count": sum(counts.values()),
+            "required_collections": required,
+        }
 
     def upsert(
         self,
@@ -93,7 +128,9 @@ class ChromaVectorStore:
         output_fields: list[str] | None = None,
         where: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        collection = self._collection(collection_name)
+        collection = self._existing_collection(collection_name)
+        if collection is None:
+            return []
         if collection.count() == 0:
             return []
 
@@ -134,3 +171,9 @@ def get_vector_store() -> ChromaVectorStore:
 
 def check_vector_store_health() -> bool:
     return get_vector_store().health()
+
+
+def get_vector_store_status(
+    required_collections: tuple[str, ...] = ("knowledge_docs",),
+) -> dict[str, Any]:
+    return get_vector_store().status(required_collections)

@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 import json
-import traceback
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from loguru import logger
 
+from src.core.error_response import ApiError, INTERNAL_ERROR_MESSAGE, get_trace_id
 from src.infra.database import get_db
 from src.infra.redis_cache import get_checkpointer_redis
 from src.agents.supervisor_agent import get_supervisor_agent, UserContext
@@ -109,9 +108,12 @@ async def chat(
         reply = result["messages"][-1].content
         return ChatResponse(reply=reply, session_id=req.session_id)
 
-    except Exception as e:
-        logger.exception(f"chat 接口异常")
-        raise HTTPException(status_code=500, detail=traceback.format_exc())
+    except Exception:
+        raise ApiError(
+            status_code=500,
+            code="CHAT_INTERNAL_ERROR",
+            message=INTERNAL_ERROR_MESSAGE,
+        ) from None
 
 
 # ── 流式接口（SSE） ───────────────────────────────────────────────────────
@@ -130,6 +132,8 @@ async def chat_stream(
         data: {"type": "done",   "session_id": "..."}
         data: {"type": "error",  "message": "..."}
     """
+    trace_id = get_trace_id()
+
     async def event_generator():
         try:
             redis = get_checkpointer_redis()
@@ -171,9 +175,16 @@ async def chat_stream(
             )
             yield f"data: {done_data}\n\n"
 
-        except Exception as e:
-            logger.exception(f"chat/stream 接口异常")
-            error_data = json.dumps({"type": "error", "message": traceback.format_exc()}, ensure_ascii=False)
+        except Exception:
+            error_data = json.dumps(
+                {
+                    "type": "error",
+                    "code": "CHAT_STREAM_ERROR",
+                    "message": INTERNAL_ERROR_MESSAGE,
+                    "trace_id": trace_id,
+                },
+                ensure_ascii=False,
+            )
             yield f"data: {error_data}\n\n"
 
     return StreamingResponse(
@@ -182,5 +193,6 @@ async def chat_stream(
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
+            "X-Trace-ID": trace_id,
         },
     )

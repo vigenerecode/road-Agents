@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from src.agents.knowledge.prompts import NL2SQL_PROMPT, SQL_QA_PROMPT
+from src.agents.knowledge.tool_specs import ToolPayload
 
 MAX_SQL_RETRIES = 2
 SQL_TIMEOUT_SECONDS = 10
@@ -83,11 +84,11 @@ async def _search_sql_raw_with_sql(
     error_hint = ""
     for attempt in range(MAX_SQL_RETRIES + 1):
         raw_sql = await _generate_sql(question, llm, error_hint)
-        logger.info(f"NL2SQL SQL (attempt {attempt + 1}): {raw_sql}")
+        logger.info("nl2sql_generated | attempt={}", attempt + 1)
 
         valid, validated = _validate_sql(raw_sql)
         if not valid:
-            logger.warning(f"SQL 安全校验失败: {validated}")
+            logger.warning("nl2sql_rejected_by_policy")
             return f"查询被安全策略拦截：{validated}。请换一种方式提问。", None
 
         try:
@@ -99,11 +100,18 @@ async def _search_sql_raw_with_sql(
             data = [dict(row) for row in rows[:100]]
             break
         except asyncio.TimeoutError:
-            logger.warning(f"SQL 执行超时 ({SQL_TIMEOUT_SECONDS}s): {validated}")
+            logger.warning(
+                "nl2sql_timeout | timeout_seconds={}",
+                SQL_TIMEOUT_SECONDS,
+            )
             return f"查询执行超时（{SQL_TIMEOUT_SECONDS}秒），请简化查询条件后重试。", None
         except Exception as e:
-            error_hint = str(e)
-            logger.warning(f"SQL 执行失败 (attempt {attempt + 1}): {e}")
+            error_hint = type(e).__name__
+            logger.warning(
+                "nl2sql_failed | attempt={} error_type={}",
+                attempt + 1,
+                type(e).__name__,
+            )
             if attempt == MAX_SQL_RETRIES:
                 return "数据查询执行失败，请尝试换一种方式提问。", None
     else:
@@ -123,14 +131,14 @@ async def search_sql_raw(
     result, _ = await _search_sql_raw_with_sql(question, llm, db)
     return result
 
-async def search_sql(
+async def search_sql_with_evidence(
     question: str,
     llm: BaseChatModel,
     db: AsyncSession,
-) -> str:
+) -> ToolPayload:
     data, executed_sql = await _search_sql_raw_with_sql(question, llm, db)
     if isinstance(data, str):
-        return data
+        return ToolPayload(content=data, evidence_count=0)
 
     result_str = json.dumps(data, ensure_ascii=False, indent=2, default=str)
     # 增强生成回答
@@ -138,4 +146,14 @@ async def search_sql(
         question=question, sql=executed_sql or "", result=result_str,
     )
     response = await llm.ainvoke([SystemMessage(content=prompt)])
-    return response.content
+    return ToolPayload(content=response.content, evidence_count=len(data))
+
+
+async def search_sql(
+    question: str,
+    llm: BaseChatModel,
+    db: AsyncSession,
+) -> str:
+    """兼容旧调用方：只返回 NL2SQL 的用户可见字符串。"""
+    payload = await search_sql_with_evidence(question, llm, db)
+    return str(payload.content)

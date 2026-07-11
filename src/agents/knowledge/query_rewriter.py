@@ -32,5 +32,8 @@ async def rewrite_query(
             result["intent"] = "knowledge_qa"
         return result
     except Exception as e:
-        logger.warning(f"Query 改写失败: {e}")
+        logger.warning(
+            "query_rewrite_failed | error_type={}",
+            type(e).__name__,
+        )
         return {"queries": [question], "intent": "knowledge_qa"}

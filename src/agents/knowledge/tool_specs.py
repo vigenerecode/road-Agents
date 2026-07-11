@@ -48,6 +48,23 @@ class ToolSpec:
         return list(required) if isinstance(required, (list, tuple)) else []
 
 
+@dataclass(frozen=True)
+class ToolPayload:
+    """工具成功执行后的内容与显式证据数量。
+
+    `evidence_count=0` 表示成功但没有命中；正数表示存在可用证据。
+    尚未迁移的旧 handler 仍可直接返回任意内容，但 ToolResult 会以 None
+    表示证据语义未知；未知证据必须 fail-closed，不能靠内容非空推断。
+    """
+
+    content: Any
+    evidence_count: int
+
+    def __post_init__(self) -> None:
+        if self.evidence_count < 0:
+            raise ValueError("evidence_count must be non-negative")
+
+
 @dataclass
 class ToolResult:
     """所有工具执行后的统一返回结构。
@@ -65,6 +82,12 @@ class ToolResult:
     latency_ms: int | None = None
     retry_count: int = 0
     fallback_from: str | None = None  # 若本结果由降级产生，记录原始工具名
+    evidence_count: int | None = None
+
+    @property
+    def has_evidence(self) -> bool:
+        """仅显式正数证据才算成功；未知或失败结果一律 fail-closed。"""
+        return self.ok and self.evidence_count is not None and self.evidence_count > 0
 
     @classmethod
     def success(
@@ -74,6 +97,7 @@ class ToolResult:
         latency_ms: int | None = None,
         retry_count: int = 0,
         fallback_from: str | None = None,
+        evidence_count: int | None = None,
     ) -> "ToolResult":
         return cls(
             ok=True,
@@ -82,6 +106,7 @@ class ToolResult:
             latency_ms=latency_ms,
             retry_count=retry_count,
             fallback_from=fallback_from,
+            evidence_count=evidence_count,
         )
 
     @classmethod

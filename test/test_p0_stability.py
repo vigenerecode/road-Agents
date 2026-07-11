@@ -59,13 +59,25 @@ async def test_review_prescription_returns_partial_report_when_one_check_fails(m
         raise RuntimeError("graph unavailable")
 
     async def fake_check_allergy(drug_names, allergies, neo4j_driver, llm):
-        return {"type": "allergy", "result": "未发现过敏冲突"}
+        return {
+            "type": "allergy",
+            "result": "未发现过敏冲突",
+            "evidence_count": 0,
+        }
 
     async def fake_check_duplicate(drug_list):
-        return {"type": "duplicate", "result": "未发现重复用药"}
+        return {
+            "type": "duplicate",
+            "result": "未发现重复用药",
+            "evidence_count": 0,
+        }
 
     async def fake_check_dosage(drug_name, dosage, embedding_model, vector_store):
-        return {"type": "dosage", "result": "剂量待人工确认"}
+        return {
+            "type": "dosage",
+            "result": "剂量待人工确认",
+            "evidence_count": 1,
+        }
 
     class FakeLlm:
         async def ainvoke(self, messages):
@@ -88,5 +100,7 @@ async def test_review_prescription_returns_partial_report_when_one_check_fails(m
     )
 
     assert report == "处方审核报告"
-    assert "graph unavailable" in fake_llm.prompt
+    assert "graph unavailable" not in fake_llm.prompt
+    assert "RuntimeError" in fake_llm.prompt
+    assert "该检查暂时失败，报告中需提示人工复核" in fake_llm.prompt
     assert "check_error" in fake_llm.prompt

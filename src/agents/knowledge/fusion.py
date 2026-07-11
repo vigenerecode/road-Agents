@@ -13,12 +13,14 @@ from src.agents.knowledge.prompts import FUSION_PROMPT
 from src.agents.knowledge.doc_rag import search_docs_raw, format_doc_context
 from src.agents.knowledge.graph_rag import search_graph_raw
 from src.agents.knowledge.hallucination_check import check_hallucination
+from src.agents.knowledge.safety import INSUFFICIENT_EVIDENCE_MESSAGE
+from src.agents.knowledge.tool_specs import ToolPayload
 from src.infra.vector_store import ChromaVectorStore
 
 import json
 
 # 默认开启两路并行查询：doc_rag + graph_rag
-async def multi_channel_search(
+async def multi_channel_search_with_evidence(
     question: str,
     llm: BaseChatModel,
     embedding_model: Embeddings,
@@ -27,7 +29,7 @@ async def multi_channel_search(
     db_session: AsyncSession | None = None,
     channels: list[str] | None = None,
     role: str = "patient",
-) -> str:
+) -> ToolPayload:
     """
     多通道并行检索 → 结果融合 → 幻觉检测 → 返回最终回答。
     channels: 指定使用哪些通道 ["doc_rag", "graph_rag", "nl2sql"]，默认 doc_rag + graph_rag
@@ -45,8 +47,8 @@ async def multi_channel_search(
             question, neo4j_driver, llm,
         )
     if "nl2sql" in channels and db_session:
-        from src.agents.knowledge.nl2sql import search_sql
-        tasks["nl2sql"] = search_sql(question, llm, db_session)
+        from src.agents.knowledge.nl2sql import search_sql_with_evidence
+        tasks["nl2sql"] = search_sql_with_evidence(question, llm, db_session)
 
     results = {}
     gathered = await asyncio.gather(
@@ -54,7 +56,11 @@ async def multi_channel_search(
     )
     for key, result in zip(tasks.keys(), gathered):
         if isinstance(result, Exception):
-            logger.warning(f"通道 {key} 检索失败: {result}")
+            logger.warning(
+                "knowledge_channel_failed | channel={} error_type={}",
+                key,
+                type(result).__name__,
+            )
             results[key] = None
         else:
             results[key] = result
@@ -75,13 +81,17 @@ async def multi_channel_search(
         source_parts.append(f"### 知识图谱检索结果\n{graph_str}")
         evidence_parts.append(graph_str[:1000])
 
-    sql_answer = results.get("nl2sql")
-    if sql_answer and isinstance(sql_answer, str):
+    sql_payload = results.get("nl2sql")
+    if isinstance(sql_payload, ToolPayload) and sql_payload.evidence_count > 0:
+        sql_answer = str(sql_payload.content)
         source_parts.append(f"### 运营数据查询结果\n{sql_answer}")
         evidence_parts.append(sql_answer[:1000])
 
     if not source_parts:
-        return "所有检索通道均未找到与您问题相关的信息。"
+        return ToolPayload(
+            content=INSUFFICIENT_EVIDENCE_MESSAGE,
+            evidence_count=0,
+        )
 
     sources = "\n\n".join(source_parts)
     # 增强回答
@@ -96,7 +106,41 @@ async def multi_channel_search(
     # 幻觉检测
     hal_result = await check_hallucination(question, evidence, answer, llm)
     if not hal_result["is_grounded"]:
-        claims = "、".join(hal_result.get("unsupported_claims", []))
-        answer += f"\n\n⚠️ 提示：以下内容未在检索结果中找到充分依据，请谨慎参考：{claims}"
+        return ToolPayload(
+            content=INSUFFICIENT_EVIDENCE_MESSAGE,
+            evidence_count=0,
+        )
 
-    return answer
+    evidence_count = 0
+    if doc_hits:
+        evidence_count += len(doc_hits)
+    if graph_records:
+        evidence_count += len(graph_records)
+    if isinstance(sql_payload, ToolPayload) and sql_payload.evidence_count > 0:
+        evidence_count += sql_payload.evidence_count
+
+    return ToolPayload(content=answer, evidence_count=evidence_count)
+
+
+async def multi_channel_search(
+    question: str,
+    llm: BaseChatModel,
+    embedding_model: Embeddings,
+    vector_store: ChromaVectorStore,
+    neo4j_driver: AsyncDriver,
+    db_session: AsyncSession | None = None,
+    channels: list[str] | None = None,
+    role: str = "patient",
+) -> str:
+    """兼容旧调用方：只返回多通道检索的用户可见字符串。"""
+    payload = await multi_channel_search_with_evidence(
+        question=question,
+        llm=llm,
+        embedding_model=embedding_model,
+        vector_store=vector_store,
+        neo4j_driver=neo4j_driver,
+        db_session=db_session,
+        channels=channels,
+        role=role,
+    )
+    return str(payload.content)
