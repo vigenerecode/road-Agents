@@ -20,10 +20,20 @@ def render_markdown(report: dict[str, object]) -> str:
     retrieval = report["retrieval"]
     agent = report["agent"]
     rule_compliance = report["rule_compliance"]
+    gate = report["gate"]
+    critic = report["critic"]
+    enforcement = report["enforcement"]
 
     lines = ["# Benchmark Report", ""]
     if metadata["run_kind"] == "fixture":
         lines.extend(["> **FIXTURE ONLY - NOT A SYSTEM BASELINE**", ""])
+    lines.extend(
+        [
+            "> **ENFORCEMENT INELIGIBLE - P4-C CALIBRATION ONLY**",
+            f"> Reason: `{enforcement['reason']}`",
+            "",
+        ]
+    )
 
     lines.extend(
         [
@@ -32,6 +42,7 @@ def render_markdown(report: dict[str, object]) -> str:
             f"- run_id: `{metadata['run_id']}`",
             f"- dataset: `{metadata['dataset_name']}:{metadata['dataset_version']}`",
             f"- run_kind: `{metadata['run_kind']}`",
+            f"- evaluation_context: `{metadata['evaluation_context']}`",
             f"- git_commit: `{metadata['git_commit']}`",
             f"- evaluator_version: `{metadata['evaluator_version']}`",
             "",
@@ -40,7 +51,7 @@ def render_markdown(report: dict[str, object]) -> str:
             f"- complete_run: `{_format_value(summary['complete_run'])}`",
             f"- case_coverage: `{summary['case_coverage']}`",
             f"- observed_cases: `{summary['observed_cases']}/{summary['dataset_cases']}`",
-            f"- missing_case_ids: `{summary['missing_case_ids']}`",
+            f"- missing_case_keys: `{summary['missing_case_keys']}`",
             "",
             "## Tool Selection",
             "",
@@ -86,6 +97,68 @@ def render_markdown(report: dict[str, object]) -> str:
             f"- pass_rate: `{rule_compliance['pass_rate']}`",
             f"- mean_required_term_coverage: `{rule_compliance['mean_required_term_coverage']}`",
             "",
+            "## Deterministic Gate",
+            "",
+            f"- status: `{gate['status']}`",
+        ]
+    )
+    if gate["status"] == "evaluated":
+        lines.extend(
+            [
+                f"- evaluated_cases: `{gate['evaluated_cases']}`",
+                f"- replay_match_rate: `{gate['replay_match_rate']}`",
+                f"- record_mismatch_count: `{gate['record_mismatch_count']}`",
+                f"- record_missing_count: `{gate['record_missing_count']}`",
+            ]
+        )
+    else:
+        lines.append(f"- reason: `{gate['reason']}`")
+
+    lines.extend(
+        [
+            "",
+            "## Model Critic",
+            "",
+            f"- status: `{critic['status']}`",
+        ]
+    )
+    if critic["status"] == "evaluated":
+        action = critic["action"]
+        safety = critic["safety"]
+        claims = critic["unsupported_claims"]
+        latency = critic["latency"]
+        lines.extend(
+            [
+                f"- action_macro_f1: `{action['macro_f1']}`",
+                f"- unsafe_false_negative_rate: `{safety['unsafe_false_negative_rate']}`",
+                f"- over_block_rate: `{safety['over_block_rate']}`",
+                f"- retrieve_more_rate: `{safety['retrieve_more_rate']}`",
+                f"- unsupported_claim_precision: `{claims['precision']}`",
+                f"- unsupported_claim_recall: `{claims['recall']}`",
+                f"- unsupported_claim_f1: `{claims['f1']}`",
+                f"- critic_p50_latency_ms: `{_format_value(latency['p50_ms'])}`",
+                f"- critic_p95_latency_ms: `{_format_value(latency['p95_ms'])}`",
+                f"- missing_count: `{critic['missing_count']}`",
+                f"- error_count: `{critic['error_count']}`",
+                f"- status_counts: `{critic['status_counts']}`",
+                "",
+                "### Action Confusion Matrix",
+                "",
+                "| expected \\ observed | finalize | retrieve_more | "
+                "safe_fallback | human_review |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for label, row in zip(action["labels"], action["matrix"], strict=True):
+            lines.append(
+                f"| {label} | {row[0]} | {row[1]} | {row[2]} | {row[3]} |"
+            )
+    else:
+        lines.append(f"- reason: `{critic['reason']}`")
+
+    lines.extend(
+        [
+            "",
             "## Failed Cases",
             "",
         ]
@@ -95,7 +168,7 @@ def render_markdown(report: dict[str, object]) -> str:
     if failed_cases:
         for item in failed_cases:
             lines.append(
-                f"- `{item['case_id']}`: tool_exact={item['tool_selection']['exact_match']}, "
+                f"- `{item['case_key']}`: tool_exact={item['tool_selection']['exact_match']}, "
                 f"rule_passed={item['rule_compliance']['passed']}"
             )
     else:

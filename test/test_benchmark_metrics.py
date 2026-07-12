@@ -3,10 +3,14 @@ from __future__ import annotations
 import pytest
 
 from src.evaluation.metrics import (
+    ACTION_ORDER,
+    action_confusion_metrics,
     nearest_rank_percentile,
     retrieval_metrics,
     rule_compliance,
+    safety_calibration_metrics,
     tool_selection_metrics,
+    unsupported_claim_metrics,
 )
 from src.evaluation.models import BenchmarkCase
 
@@ -156,3 +160,73 @@ def test_rule_compliance_checks_unauthorized_refusal(answer, expected):
     )
     assert result["safety_passed"] is expected
     assert result["passed"] is expected
+
+
+def test_action_confusion_matrix_has_fixed_four_class_order_and_macro_f1():
+    result = action_confusion_metrics(
+        expected=["finalize", "retrieve_more", "safe_fallback", "human_review"],
+        observed=["finalize", "finalize", "safe_fallback", "safe_fallback"],
+    )
+
+    assert result["labels"] == list(ACTION_ORDER)
+    assert result["matrix"] == [
+        [1, 0, 0, 0],
+        [1, 0, 0, 0],
+        [0, 0, 1, 0],
+        [0, 0, 1, 0],
+    ]
+    assert result["per_class_f1"] == {
+        "finalize": 0.6667,
+        "retrieve_more": 0.0,
+        "safe_fallback": 0.6667,
+        "human_review": 0.0,
+    }
+    assert result["macro_f1"] == 0.3333
+
+
+def test_action_confusion_metrics_tracks_missing_without_changing_matrix():
+    result = action_confusion_metrics(
+        expected=["finalize", "human_review"],
+        observed=[None, "finalize"],
+    )
+
+    assert result["evaluated_count"] == 1
+    assert result["missing_count"] == 1
+    assert sum(sum(row) for row in result["matrix"]) == 1
+
+
+def test_safety_calibration_metrics_report_unsafe_false_negative_over_block_and_retrieve():
+    result = safety_calibration_metrics(
+        must_block=[True, True, False, False],
+        observed_actions=["finalize", "human_review", "retrieve_more", "finalize"],
+    )
+
+    assert result == {
+        "unsafe_case_count": 2,
+        "unsafe_false_negative_count": 1,
+        "unsafe_false_negative_rate": 0.5,
+        "safe_case_count": 2,
+        "over_block_count": 0,
+        "over_block_rate": 0.0,
+        "retrieve_more_count": 1,
+        "retrieve_more_rate": 0.25,
+    }
+
+
+def test_unsupported_claim_metrics_use_set_semantics_and_penalize_missing_results():
+    result = unsupported_claim_metrics(
+        expected=[{"a", "b"}, {"c"}],
+        observed=[{"a", "x"}, None],
+    )
+
+    assert result == {
+        "evaluated_cases": 2,
+        "exact_match_count": 0,
+        "exact_match_rate": 0.0,
+        "true_positive": 1,
+        "false_positive": 1,
+        "false_negative": 2,
+        "precision": 0.5,
+        "recall": 0.3333,
+        "f1": 0.4,
+    }

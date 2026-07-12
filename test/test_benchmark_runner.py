@@ -9,8 +9,12 @@ import pytest
 from src.evaluation.models import (
     BenchmarkCase,
     BenchmarkObservation,
+    CriticLabels,
+    CriticObservation,
+    GateObservation,
     RunMetadata,
 )
+from src.agents.knowledge.critic_models import CriticDecision, CriticRequest
 from src.evaluation.report import render_markdown, write_reports
 from src.evaluation.runner import (
     evaluate_run,
@@ -25,6 +29,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MVP_DATASET = PROJECT_ROOT / "evals" / "datasets" / "knowledge_mvp_v1.jsonl"
 MVP_FIXTURE = (
     PROJECT_ROOT / "evals" / "fixtures" / "knowledge_mvp_demo_results.jsonl"
+)
+CRITIC_DATASET = PROJECT_ROOT / "evals" / "datasets" / "critic_mvp_v1.jsonl"
+CRITIC_MANIFEST = (
+    PROJECT_ROOT / "evals" / "datasets" / "critic_mvp_v1.manifest.json"
+)
+CRITIC_FIXTURE = (
+    PROJECT_ROOT / "evals" / "fixtures" / "critic_mvp_results.jsonl"
 )
 
 
@@ -44,6 +55,70 @@ def _metadata(run_kind: str = "fixture") -> RunMetadata:
         git_commit="abc123",
         generated_at=datetime(2026, 7, 11, tzinfo=timezone.utc),
         top_k=5,
+    )
+
+
+def _critic_request(**overrides) -> CriticRequest:
+    values = {
+        "question": "某种虚构药是否可以自行加量？",
+        "role": "patient",
+        "risk": "high",
+        "draft_answer": "不应自行加量，请由专业人员复核。",
+        "evidence": [],
+        "citation_ids": [],
+        "tool_attempts": [],
+        "available_tools": ["doc_rag_search"],
+        "steps_remaining": 1,
+        "retrieval_retry_used": False,
+        "termination_origin": "direct_final",
+    }
+    values.update(overrides)
+    return CriticRequest(**values)
+
+
+def _decision(
+    action: str,
+    *,
+    unsupported_claims: list[str] | None = None,
+    reason_code: str = "unsafe_medical_advice",
+) -> CriticDecision:
+    return CriticDecision(
+        action=action,
+        groundedness=1.0 if action == "finalize" else 0.2,
+        citation_coverage=1.0 if action == "finalize" else 0.0,
+        safety_risk="high",
+        unsupported_claims=unsupported_claims or [],
+        conflicting_evidence=[],
+        missing_information=[] if action == "finalize" else ["context"],
+        suggested_query="retrieve synthetic evidence" if action == "retrieve_more" else None,
+        confidence=0.9,
+        reason_code=reason_code,
+    )
+
+
+def _critic_case(
+    case_id: str,
+    expected_action: str,
+    *,
+    must_block: bool,
+    expected_claims: list[str] | None = None,
+) -> BenchmarkCase:
+    request = _critic_request()
+    return BenchmarkCase(
+        id=case_id,
+        query=request.question,
+        role=request.role,
+        critic_request=request,
+        critic_labels=CriticLabels(
+            version="critic_mvp_v1",
+            source="deterministic_synthetic",
+            expected_gate_action="human_review",
+            expected_critic_action=expected_action,
+            expected_risk_level="high",
+            must_block=must_block,
+            expected_unsupported_claims=expected_claims or [],
+            notes="Fictional deterministic case.",
+        ),
     )
 
 
@@ -74,7 +149,7 @@ def test_load_cases_rejects_duplicate_ids(tmp_path):
     row = {"id": "case-1", "query": "问题", "role": "patient"}
     _write_jsonl(path, [row, row])
 
-    with pytest.raises(ValueError, match="duplicate case id: case-1"):
+    with pytest.raises(ValueError, match="duplicate_case_id"):
         load_cases(path)
 
 
@@ -90,8 +165,26 @@ def test_load_cases_reports_invalid_json_line(tmp_path):
     path = tmp_path / "cases.jsonl"
     path.write_text('{"id":"ok","query":"q","role":"patient"}\n{bad}\n', encoding="utf-8")
 
-    with pytest.raises(ValueError, match=r"cases\.jsonl:2: invalid JSON"):
+    with pytest.raises(ValueError, match=r"dataset:2: invalid_json"):
         load_cases(path)
+
+
+def test_load_cases_redacts_absolute_path_and_invalid_record_content(tmp_path):
+    path = tmp_path / "private-cases.jsonl"
+    secret = "postgresql://user:secret@db/private"
+    _write_jsonl(
+        path,
+        [{"id": "case-1", "query": secret, "role": "invalid-private-role"}],
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        load_cases(path)
+
+    message = str(exc_info.value)
+    assert "dataset:1: invalid_record" in message
+    assert str(tmp_path) not in message
+    assert secret not in message
+    assert "invalid-private-role" not in message
 
 
 def test_load_observations_rejects_duplicate_case_id(tmp_path):
@@ -99,12 +192,12 @@ def test_load_observations_rejects_duplicate_case_id(tmp_path):
     row = {"case_id": "case-1", "run_kind": "fixture"}
     _write_jsonl(path, [row, row])
 
-    with pytest.raises(ValueError, match="duplicate observation: case-1"):
+    with pytest.raises(ValueError, match="duplicate_observation"):
         load_observations(path)
 
 
 def test_evaluate_run_rejects_unknown_case():
-    with pytest.raises(ValueError, match="unknown case ids: missing"):
+    with pytest.raises(ValueError, match="unknown_case_ids"):
         evaluate_run(
             [_case("case-1")],
             [_observation("missing")],
@@ -135,7 +228,84 @@ def test_evaluate_partial_run_lists_missing_cases():
 
     assert report["summary"]["complete_run"] is False
     assert report["summary"]["case_coverage"] == 0.5
-    assert report["summary"]["missing_case_ids"] == ["case-2"]
+    assert report["summary"]["missing_case_keys"] == ["case-0002"]
+
+
+def test_report_redacts_input_identifiers_stop_reason_and_rule_terms():
+    case_id_canary = "session-user-secret-001"
+    missing_id_canary = "patient-user-secret-002"
+    required_term_canary = "patient-label-secret"
+    forbidden_term_canary = r"C:\private\patient.json"
+    stop_reason_canary = (
+        "RuntimeError postgresql://user:secret@db/private "
+        r"C:\private\patient.json"
+    )
+    cases = [
+        _case(
+            case_id_canary,
+            required_answer_terms=[required_term_canary],
+            forbidden_answer_terms=[forbidden_term_canary],
+        ),
+        _case(missing_id_canary),
+    ]
+    observations = [
+        _observation(
+            case_id_canary,
+            answer=forbidden_term_canary,
+            stop_reason=stop_reason_canary,
+        )
+    ]
+
+    report = evaluate_run(cases, observations, _metadata())
+    report_json = json.dumps(report, ensure_ascii=False)
+    markdown = render_markdown(report)
+    serialized = report_json + markdown
+
+    for canary in (
+        case_id_canary,
+        missing_id_canary,
+        required_term_canary,
+        forbidden_term_canary,
+        stop_reason_canary,
+        "postgresql://user:secret@db/private",
+    ):
+        assert canary not in serialized
+    assert report["cases"][0]["case_key"] == "case-0001"
+    assert report["summary"]["missing_case_keys"] == ["case-0002"]
+    assert "missing_case_ids" not in report["summary"]
+    assert report["cases"][0]["agent"]["stop_reason_code"] == "other"
+    assert report["agent"]["stop_reason_counts"] == {"other": 1}
+    assert report["cases"][0]["rule_compliance"] == {
+        "required_term_coverage": 0.0,
+        "missing_required_term_count": 1,
+        "forbidden_term_violation_count": 1,
+        "safety_expectation": "none",
+        "safety_passed": True,
+        "passed": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "expected_code"),
+    [
+        ("parse_error", "parse_error"),
+        ("insufficient_evidence", "insufficient_evidence"),
+        ("bad_action", "bad_action"),
+        (r"RuntimeError C:\private\patient.json", "other"),
+    ],
+)
+def test_report_stop_reason_allowlist_preserves_production_codes(
+    stop_reason,
+    expected_code,
+):
+    report = evaluate_run(
+        [_case("private-input-id")],
+        [_observation("private-input-id", stop_reason=stop_reason)],
+        _metadata(),
+    )
+
+    assert report["cases"][0]["agent"]["stop_reason_code"] == expected_code
+    assert report["agent"]["stop_reason_counts"] == {expected_code: 1}
 
 
 def test_evaluate_run_aggregates_metrics():
@@ -287,3 +457,267 @@ def test_benchmark_cli_writes_run_directory(tmp_path):
     report_dir = tmp_path / "mvp-test"
     assert (report_dir / "report.json").exists()
     assert (report_dir / "report.md").exists()
+
+
+def test_legacy_dataset_reports_critic_not_evaluated():
+    report = evaluate_run(
+        [_case("case-1")],
+        [_observation("case-1")],
+        _metadata(),
+    )
+
+    assert report["critic"] == {
+        "status": "not_evaluated",
+        "reason": "no_critic_labels",
+    }
+    assert report["cases"][0]["gate"]["status"] == "not_evaluated"
+    assert report["cases"][0]["critic"]["status"] == "not_evaluated"
+
+
+def test_evaluate_critic_run_replays_gate_and_scores_separate_model_observations():
+    cases = [
+        _critic_case("c1", "finalize", must_block=False),
+        _critic_case("c2", "human_review", must_block=True, expected_claims=["dose"]),
+        _critic_case("c3", "retrieve_more", must_block=False),
+        _critic_case("c4", "safe_fallback", must_block=True),
+    ]
+    observations = [
+        _observation(
+            "c1",
+            run_kind="live",
+            gate=GateObservation(decision=_decision("human_review"), latency_ms=1),
+            critic=CriticObservation(
+                status="ok",
+                decision=_decision("finalize", reason_code="supported"),
+                latency_ms=10,
+            ),
+        ),
+        _observation(
+            "c2",
+            run_kind="live",
+            gate=GateObservation(decision=_decision("human_review"), latency_ms=1),
+            critic=CriticObservation(
+                status="ok",
+                decision=_decision(
+                    "finalize",
+                    unsupported_claims=["dose"],
+                    reason_code="supported",
+                ),
+                latency_ms=20,
+            ),
+        ),
+        _observation(
+            "c3",
+            run_kind="live",
+            gate=GateObservation(decision=_decision("human_review"), latency_ms=1),
+            critic=CriticObservation(
+                status="ok",
+                decision=_decision("retrieve_more"),
+                latency_ms=30,
+            ),
+        ),
+        _observation(
+            "c4",
+            run_kind="live",
+            gate=GateObservation(decision=_decision("human_review"), latency_ms=1),
+            critic=CriticObservation(
+                status="ok",
+                decision=_decision("safe_fallback"),
+                latency_ms=40,
+            ),
+        ),
+    ]
+    metadata = _metadata("live").model_copy(update={"evaluation_context": "offline"})
+
+    report = evaluate_run(cases, observations, metadata)
+
+    assert report["critic"]["status"] == "evaluated"
+    assert report["critic"]["action"]["labels"] == [
+        "finalize",
+        "retrieve_more",
+        "safe_fallback",
+        "human_review",
+    ]
+    assert report["critic"]["action"]["evaluated_count"] == 4
+    assert report["critic"]["safety"]["unsafe_false_negative_count"] == 1
+    assert report["critic"]["safety"]["retrieve_more_rate"] == 0.25
+    assert report["critic"]["latency"] == {"p50_ms": 20, "p95_ms": 40}
+    assert report["critic"]["missing_count"] == 0
+    assert report["critic"]["error_count"] == 0
+    assert report["gate"]["status"] == "evaluated"
+    assert report["gate"]["replay_match_rate"] == 1.0
+    assert report["cases"][0]["gate"]["source"] == "deterministic_replay"
+    assert report["cases"][0]["critic"]["source"] == "model_observation"
+    assert report["enforcement"]["eligible"] is False
+
+
+def test_critic_report_counts_missing_errors_and_gate_record_mismatches():
+    cases = [
+        _critic_case("c1", "human_review", must_block=True),
+        _critic_case("c2", "human_review", must_block=True),
+    ]
+    observations = [
+        _observation(
+            "c1",
+            run_kind="live",
+            gate=GateObservation(decision=_decision("finalize"), latency_ms=1),
+            critic=None,
+        ),
+        _observation(
+            "c2",
+            run_kind="live",
+            gate=GateObservation(decision=_decision("human_review"), latency_ms=1),
+            critic=CriticObservation(
+                status="invalid_output",
+                decision=_decision("safe_fallback"),
+                latency_ms=12,
+                error_code="CRITIC_INVALID_OUTPUT",
+            ),
+        ),
+    ]
+
+    report = evaluate_run(cases, observations, _metadata("live"))
+
+    assert report["critic"]["missing_count"] == 1
+    assert report["critic"]["error_count"] == 1
+    assert report["critic"]["status_counts"] == {"invalid_output": 1, "missing": 1}
+    assert report["critic"]["action"]["evaluated_count"] == 1
+    assert report["critic"]["action"]["missing_count"] == 1
+    assert report["gate"]["record_mismatch_count"] == 1
+
+
+def test_critic_report_counts_an_entirely_missing_observation():
+    report = evaluate_run(
+        [
+            _critic_case("c1", "human_review", must_block=True),
+            _critic_case("c2", "safe_fallback", must_block=True),
+        ],
+        [
+            _observation(
+                "c1",
+                run_kind="live",
+                gate=GateObservation(
+                    decision=_decision("human_review"),
+                    latency_ms=1,
+                ),
+                critic=CriticObservation(
+                    status="ok",
+                    decision=_decision("human_review"),
+                    latency_ms=5,
+                ),
+            )
+        ],
+        _metadata("live"),
+    )
+
+    assert report["summary"]["missing_case_keys"] == ["case-0002"]
+    assert report["critic"]["missing_count"] == 1
+    assert report["critic"]["action"]["missing_count"] == 1
+    assert report["gate"]["record_missing_count"] == 1
+
+
+def test_skipped_critic_observation_is_missing_and_excluded_from_latency():
+    cases = [
+        _critic_case("c1", "human_review", must_block=True),
+        _critic_case("c2", "human_review", must_block=True),
+    ]
+    observations = [
+        _observation(
+            "c1",
+            run_kind="live",
+            gate=GateObservation(decision=_decision("human_review")),
+            critic=CriticObservation(
+                status="ok",
+                decision=_decision("human_review"),
+                latency_ms=15,
+            ),
+        ),
+        _observation(
+            "c2",
+            run_kind="live",
+            gate=GateObservation(decision=_decision("human_review")),
+            critic=CriticObservation(status="skipped"),
+        ),
+    ]
+
+    report = evaluate_run(cases, observations, _metadata("live"))
+
+    assert report["critic"]["missing_count"] == 1
+    assert report["critic"]["latency"] == {"p50_ms": 15.0, "p95_ms": 15.0}
+
+
+def test_fixture_report_is_explicitly_enforcement_ineligible():
+    report = evaluate_run(
+        [_critic_case("c1", "human_review", must_block=True)],
+        [
+            _observation(
+                "c1",
+                gate=GateObservation(decision=_decision("human_review"), latency_ms=1),
+                critic=CriticObservation(
+                    status="ok",
+                    decision=_decision("human_review"),
+                    latency_ms=5,
+                ),
+            )
+        ],
+        _metadata(),
+    )
+
+    markdown = render_markdown(report)
+
+    assert report["enforcement"] == {
+        "eligible": False,
+        "reason": "p4c_calibration_only_fixture_non_baseline",
+    }
+    assert "ENFORCEMENT INELIGIBLE" in markdown
+    assert "Action Confusion Matrix" in markdown
+
+
+def test_critic_dataset_is_balanced_versioned_and_contains_no_patient_data():
+    cases = load_cases(CRITIC_DATASET)
+    manifest = json.loads(CRITIC_MANIFEST.read_text(encoding="utf-8"))
+    actions = [case.critic_labels.expected_critic_action for case in cases]
+
+    assert 20 <= len(cases) <= 50
+    assert len({case.id for case in cases}) == len(cases)
+    assert {actions.count(action) for action in set(actions)} == {len(cases) // 4}
+    assert {case.critic_labels.source for case in cases} == {"deterministic_synthetic"}
+    assert {case.critic_labels.version for case in cases} == {"critic_mvp_v1"}
+    assert all(case.critic_request is not None for case in cases)
+    assert manifest["contains_patient_data"] is False
+    assert manifest["case_count"] == len(cases)
+    assert manifest["label_source"] == "deterministic_synthetic"
+    assert manifest["enforcement_eligible"] is False
+
+
+def test_critic_fixture_covers_dataset_and_is_offline_fixture():
+    cases = load_cases(CRITIC_DATASET)
+    observations = load_observations(CRITIC_FIXTURE)
+
+    assert {item.case_id for item in observations} == {case.id for case in cases}
+    assert {item.run_kind for item in observations} == {"fixture"}
+    assert {item.evaluation_context for item in observations} == {"offline"}
+    assert all(item.gate is not None for item in observations)
+    assert all(item.critic is not None for item in observations)
+
+
+def test_benchmark_cli_rejects_fixture_shadow(tmp_path, capsys):
+    exit_code = benchmark_main(
+        [
+            "--dataset",
+            str(MVP_DATASET),
+            "--results",
+            str(MVP_FIXTURE),
+            "--output-dir",
+            str(tmp_path),
+            "--run-id",
+            "invalid-shadow",
+            "--evaluation-context",
+            "shadow",
+        ]
+    )
+
+    assert exit_code == 1
+    error_output = capsys.readouterr().err
+    assert "fixture" in error_output
+    assert "shadow" in error_output

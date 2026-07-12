@@ -39,6 +39,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--model")
     parser.add_argument("--embedding-model")
     parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument(
+        "--evaluation-context",
+        choices=("offline", "shadow"),
+        default="offline",
+    )
     return parser
 
 
@@ -53,11 +58,18 @@ def main(argv: list[str] | None = None) -> int:
         if len(run_kinds) != 1:
             raise ValueError("mixed run_kind values are not allowed")
         run_kind = next(iter(run_kinds))
+        if run_kind == "fixture" and args.evaluation_context == "shadow":
+            print(
+                "benchmark failed: fixture_shadow_not_allowed",
+                file=sys.stderr,
+            )
+            return 1
         metadata = RunMetadata(
             run_id=run_id,
             dataset_name=args.dataset.stem,
             dataset_version=args.dataset_version,
             run_kind=run_kind,
+            evaluation_context=args.evaluation_context,
             git_commit=_git_commit(),
             generated_at=datetime.now(timezone.utc),
             model=args.model,
@@ -70,8 +82,11 @@ def main(argv: list[str] | None = None) -> int:
             args.output_dir / run_id,
             metadata,
         )
-    except (OSError, ValueError) as exc:
-        print(f"benchmark failed: {exc}", file=sys.stderr)
+    except OSError:
+        print("benchmark failed: io_error", file=sys.stderr)
+        return 1
+    except ValueError:
+        print("benchmark failed: invalid_input", file=sys.stderr)
         return 1
 
     summary = report["summary"]
@@ -79,8 +94,8 @@ def main(argv: list[str] | None = None) -> int:
         f"benchmark complete: coverage={summary['case_coverage']} "
         f"complete_run={summary['complete_run']}"
     )
-    print(f"json report: {json_path}")
-    print(f"markdown report: {markdown_path}")
+    print("json report: report.json")
+    print("markdown report: report.md")
     return 0
 
 

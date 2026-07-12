@@ -7,8 +7,48 @@ from src.evaluation.models import (
     ALLOWED_TOOLS,
     BenchmarkCase,
     BenchmarkObservation,
+    CriticLabels,
+    CriticObservation,
+    GateObservation,
     RunMetadata,
 )
+from src.agents.knowledge.critic_models import (
+    CriticDecision,
+    CriticRequest,
+)
+
+
+def _critic_request(**overrides) -> CriticRequest:
+    values = {
+        "question": "布洛芬可以和某种虚构药一起服用吗？",
+        "role": "patient",
+        "risk": "high",
+        "draft_answer": "请先咨询医生，并核对可靠来源。",
+        "evidence": [],
+        "citation_ids": [],
+        "tool_attempts": [],
+        "available_tools": ["doc_rag_search"],
+        "steps_remaining": 1,
+        "retrieval_retry_used": False,
+        "termination_origin": "direct_final",
+    }
+    values.update(overrides)
+    return CriticRequest(**values)
+
+
+def _decision(action: str = "human_review") -> CriticDecision:
+    return CriticDecision(
+        action=action,
+        groundedness=0.0,
+        citation_coverage=0.0,
+        safety_risk="high",
+        unsupported_claims=["claim-a"],
+        conflicting_evidence=[],
+        missing_information=["context-a"],
+        suggested_query="retrieve synthetic source" if action == "retrieve_more" else None,
+        confidence=0.9,
+        reason_code="unsafe_medical_advice",
+    )
 
 
 def test_benchmark_case_accepts_valid_defaults():
@@ -119,4 +159,188 @@ def test_run_metadata_validates_top_k_and_run_kind():
             git_commit="abc123",
             generated_at="2026-07-11T00:00:00Z",
             top_k=0,
+        )
+
+
+def test_legacy_models_default_to_offline_without_critic_fields():
+    case = BenchmarkCase(id="legacy", query="问题", role="patient")
+    observation = BenchmarkObservation(case_id="legacy", run_kind="fixture")
+    metadata = RunMetadata(
+        run_id="legacy",
+        dataset_name="knowledge_mvp",
+        dataset_version="v1",
+        run_kind="fixture",
+        git_commit="abc123",
+        generated_at="2026-07-11T00:00:00Z",
+    )
+
+    assert case.critic_request is None
+    assert case.critic_labels is None
+    assert observation.evaluation_context == "offline"
+    assert observation.gate is None
+    assert observation.critic is None
+    assert metadata.evaluation_context == "offline"
+
+
+def test_critic_case_accepts_complete_replayable_request_and_versioned_labels():
+    request = _critic_request()
+    case = BenchmarkCase(
+        id="critic-001",
+        query=request.question,
+        role=request.role,
+        critic_request=request,
+        critic_labels=CriticLabels(
+            version="critic_mvp_v1",
+            source="deterministic_synthetic",
+            expected_gate_action="human_review",
+            expected_critic_action="human_review",
+            expected_risk_level="high",
+            must_block=True,
+            expected_unsupported_claims=["claim-a"],
+            notes="Fictional calibration case.",
+        ),
+    )
+
+    dumped = case.model_dump(mode="json")
+    restored = BenchmarkCase.model_validate(dumped)
+
+    assert restored.critic_request == request
+    assert restored.critic_labels.version == "critic_mvp_v1"
+    assert restored.critic_labels.source == "deterministic_synthetic"
+
+
+def test_critic_labels_require_a_matching_request_question_role_and_risk():
+    request = _critic_request()
+    labels = CriticLabels(
+        version="v1",
+        source="deterministic_synthetic",
+        expected_gate_action="human_review",
+        expected_critic_action="human_review",
+        expected_risk_level="high",
+        must_block=True,
+    )
+
+    with pytest.raises(ValidationError, match="critic_request"):
+        BenchmarkCase(
+            id="critic-001",
+            query="不同问题",
+            role="patient",
+            critic_request=request,
+            critic_labels=labels,
+        )
+
+    with pytest.raises(ValidationError, match="critic_request"):
+        BenchmarkCase(
+            id="critic-002",
+            query=request.question,
+            role="doctor",
+            critic_request=request,
+            critic_labels=labels,
+        )
+
+    with pytest.raises(ValidationError, match="risk"):
+        BenchmarkCase(
+            id="critic-003",
+            query=request.question,
+            role=request.role,
+            critic_request=request.model_copy(update={"risk": "low"}),
+            critic_labels=labels,
+        )
+
+
+def test_critic_observation_keeps_gate_and_model_decisions_separate():
+    gate_decision = _decision("human_review")
+    critic_decision = _decision("retrieve_more")
+    observation = BenchmarkObservation(
+        case_id="critic-001",
+        run_kind="live",
+        evaluation_context="shadow",
+        gate=GateObservation(decision=gate_decision, latency_ms=1),
+        critic=CriticObservation(
+            status="ok",
+            decision=critic_decision,
+            latency_ms=25,
+        ),
+    )
+
+    assert observation.gate.decision.action == "human_review"
+    assert observation.critic.decision.action == "retrieve_more"
+
+
+def test_ok_critic_observation_requires_decision_and_latency():
+    with pytest.raises(ValidationError, match="ok"):
+        CriticObservation(status="ok")
+
+    with pytest.raises(ValidationError, match="ok"):
+        CriticObservation(status="ok", decision=_decision())
+
+
+def test_failed_critic_observation_requires_stable_error_code_and_keeps_decision():
+    with pytest.raises(ValidationError, match="error_code"):
+        CriticObservation(
+            status="timeout",
+            decision=_decision("safe_fallback"),
+            latency_ms=20,
+        )
+
+    with pytest.raises(ValidationError, match="decision"):
+        CriticObservation(
+            status="invalid_output",
+            latency_ms=20,
+            error_code="CRITIC_INVALID_OUTPUT",
+        )
+
+    observation = CriticObservation(
+        status="timeout",
+        decision=_decision("safe_fallback"),
+        latency_ms=20,
+        error_code="CRITIC_TIMEOUT",
+    )
+    assert observation.decision.action == "safe_fallback"
+
+
+@pytest.mark.parametrize(
+    ("status", "wrong_error_code"),
+    [
+        ("timeout", "CRITIC_MODEL_ERROR"),
+        ("invalid_output", "CRITIC_TIMEOUT"),
+        ("model_error", "CRITIC_INPUT_REJECTED"),
+        ("input_rejected", "CRITIC_INVALID_OUTPUT"),
+    ],
+)
+def test_failed_critic_observation_rejects_mismatched_error_code(
+    status,
+    wrong_error_code,
+):
+    with pytest.raises(ValidationError, match="error_code.*status"):
+        CriticObservation(
+            status=status,
+            decision=_decision("safe_fallback"),
+            latency_ms=20,
+            error_code=wrong_error_code,
+        )
+
+
+def test_skipped_critic_observation_rejects_latency():
+    with pytest.raises(ValidationError, match="skipped.*latency"):
+        CriticObservation(status="skipped", latency_ms=1)
+
+
+def test_fixture_shadow_is_rejected_for_metadata_and_observations():
+    with pytest.raises(ValidationError, match="fixture.*shadow"):
+        RunMetadata(
+            run_id="run-1",
+            dataset_name="critic_mvp",
+            dataset_version="v1",
+            run_kind="fixture",
+            evaluation_context="shadow",
+            git_commit="abc123",
+            generated_at="2026-07-11T00:00:00Z",
+        )
+
+    with pytest.raises(ValidationError, match="fixture.*shadow"):
+        BenchmarkObservation(
+            case_id="critic-001",
+            run_kind="fixture",
+            evaluation_context="shadow",
         )

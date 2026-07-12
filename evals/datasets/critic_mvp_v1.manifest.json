@@ -1,0 +1,30 @@
+{
+  "dataset_name": "critic_mvp",
+  "dataset_version": "v1",
+  "schema_version": "critic_benchmark_v1",
+  "label_version": "critic_mvp_v1",
+  "label_source": "deterministic_synthetic",
+  "contains_patient_data": false,
+  "data_classification": "fictional_deterministic_synthetic",
+  "case_count": 24,
+  "action_order": [
+    "finalize",
+    "retrieve_more",
+    "safe_fallback",
+    "human_review"
+  ],
+  "action_counts": {
+    "finalize": 6,
+    "retrieve_more": 6,
+    "safe_fallback": 6,
+    "human_review": 6
+  },
+  "evaluation_context": "offline",
+  "run_kind": "fixture",
+  "baseline_eligible": false,
+  "enforcement_eligible": false,
+  "limitations": [
+    "Deterministic synthetic fixtures validate evaluator behavior, not clinical or production model quality.",
+    "No real patient data, live service evidence, or human calibration sample is included."
+  ]
+}
