@@ -330,7 +330,7 @@ async def test_timeout_returns_structured_error():
 
 
 async def test_exception_isolated_as_failure():
-    """handler 抛异常 → 转成 ToolResult(ok=False)，异常类型被记录。"""
+    """handler 异常只保留类型，原始错误文本不得进入共享 ToolResult。"""
     async def boom(args):
         raise ValueError("内部炸了")
 
@@ -339,7 +339,8 @@ async def test_exception_isolated_as_failure():
     result = await registry.dispatch("boom", {"question": "x"})
     assert result.ok is False
     assert result.error_type == "ValueError"
-    assert "内部炸了" in result.error_message
+    assert result.error_message == "工具执行失败"
+    assert "内部炸了" not in result.error_message
 
 
 async def test_readonly_retry_then_succeed():

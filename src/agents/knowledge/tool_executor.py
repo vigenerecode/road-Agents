@@ -98,7 +98,7 @@ class ToolExecutor:
         return ToolResult.failure(
             tool_name=spec.name,
             error_type=last_error.__class__.__name__ if last_error else "UnknownError",
-            error_message=str(last_error) if last_error else "工具执行失败",
+            error_message="工具执行失败",
             latency_ms=elapsed_ms,
             retry_count=max_attempts - 1,
         )
