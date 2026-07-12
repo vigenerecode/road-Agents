@@ -503,6 +503,44 @@ async def test_runner_rejects_candidate_claim_not_bound_to_raw_packet(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prefix", "suffix"),
+    [(" ", ""), ("", "\n"), ("\u00a0", "")],
+)
+async def test_runner_rejects_claim_bound_answer_with_outer_whitespace(
+    tmp_path,
+    prefix: str,
+    suffix: str,
+):
+    async def handler(_args):
+        return ToolPayload(
+            content="原始来源声明存在相互作用",
+            evidence=[_raw_evidence(
+                "原始来源声明存在相互作用",
+                role="doctor",
+            )],
+        )
+
+    canonical = _bound_answer(["cit-doc-1"])
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final(prefix + canonical + suffix, ["cit-doc-1"]),
+        ]),
+        _registry_with(handler),
+        max_steps=2,
+        role="doctor",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("阿司匹林是否存在相互作用？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert result.gate_decision.reason_code == "unsupported_claim"
+
+
+@pytest.mark.asyncio
 async def test_runner_transports_evidence_state_and_safe_attempts(tmp_path):
     async def handler(_args):
         return ToolPayload(content="结果", evidence=[_raw_evidence("结果")])

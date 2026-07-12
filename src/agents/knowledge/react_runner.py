@@ -218,7 +218,8 @@ class ReActToolRunner:
             act_type = action["action"]
             # 最终回答
             if act_type == "final_answer":
-                answer = action["answer"].strip() or "未能生成有效回答。"
+                raw_answer = action["answer"]
+                answer = raw_answer if raw_answer.strip() else "未能生成有效回答。"
                 evidence = self._evidence_snapshot(
                     state.packets,
                     legacy_unknown_seen=state.legacy_unknown_seen,
@@ -535,7 +536,11 @@ class ReActToolRunner:
             question=question.strip() or "UNSPECIFIED_MEDICAL_REQUEST",
             role=self.role,
             risk=classify_risk(question),
-            draft_answer=draft_answer.strip() or INSUFFICIENT_EVIDENCE_MESSAGE,
+            draft_answer=(
+                draft_answer
+                if draft_answer.strip()
+                else INSUFFICIENT_EVIDENCE_MESSAGE
+            ),
             evidence=evidence,
             citation_ids=normalized_citations,
             claim_citations=normalized_claims,
@@ -681,7 +686,8 @@ class ReActToolRunner:
         if not new_citation_ids.intersection(normalized_sources):
             return self._critic_retrieval_fallback(state)
 
-        answer = final_action["answer"].strip() or "未能生成有效回答。"
+        raw_answer = final_action["answer"]
+        answer = raw_answer if raw_answer.strip() else "未能生成有效回答。"
         evidence = self._evidence_snapshot(
             state.packets,
             legacy_unknown_seen=state.legacy_unknown_seen,
