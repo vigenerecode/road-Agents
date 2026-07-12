@@ -10,6 +10,7 @@ from src.agents.knowledge.critic_models import (
     CriticRequest,
     ReviewAction,
     RiskLevel,
+    is_canonical_critic_unavailable_decision,
 )
 
 
@@ -94,7 +95,11 @@ class GateObservation(BaseModel):
     """Recorded deterministic Gate result, kept separate from model Critic output."""
 
     decision: CriticDecision
-    latency_ms: float | None = Field(default=None, ge=0)
+    latency_ms: float | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+    )
 
 
 class CriticObservation(BaseModel):
@@ -102,7 +107,11 @@ class CriticObservation(BaseModel):
 
     status: CriticObservationStatus
     decision: CriticDecision | None = None
-    latency_ms: float | None = Field(default=None, ge=0)
+    latency_ms: float | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+    )
     error_code: CriticErrorCode | None = None
 
     @model_validator(mode="after")
@@ -114,6 +123,8 @@ class CriticObservation(BaseModel):
                 )
             if self.error_code is not None:
                 raise ValueError("ok critic observation forbids error_code")
+            if self.decision.reason_code == "critic_unavailable":
+                raise ValueError("ok status forbids unavailable decision")
             return self
 
         if self.status == "skipped":
@@ -133,6 +144,8 @@ class CriticObservation(BaseModel):
             raise ValueError(f"{self.status} critic observation requires error_code")
         if self.error_code != _CRITIC_ERROR_CODE_BY_STATUS[self.status]:
             raise ValueError("critic error_code must match status")
+        if not is_canonical_critic_unavailable_decision(self.decision):
+            raise ValueError("failed Critic decision must be canonical")
         return self
 
 
@@ -218,7 +231,11 @@ class BenchmarkObservation(BaseModel):
 
 
 class RunMetadata(BaseModel):
-    run_id: str = Field(min_length=1)
+    run_id: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?$",
+    )
     dataset_name: str = Field(min_length=1)
     dataset_version: str = Field(min_length=1)
     run_kind: RunKind

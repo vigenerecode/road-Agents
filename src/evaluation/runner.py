@@ -51,6 +51,14 @@ _CRITIC_LATENCY_STATUSES = frozenset(
         "input_rejected",
     }
 )
+_CRITIC_FAILURE_STATUSES = frozenset(
+    {
+        "timeout",
+        "invalid_output",
+        "model_error",
+        "input_rejected",
+    }
+)
 
 
 def _mean(values: list[float | int]) -> float:
@@ -256,6 +264,13 @@ def evaluate_run(
                 }
             else:
                 critic_statuses[critic_observation.status] += 1
+                if (
+                    critic_observation.status in _CRITIC_FAILURE_STATUSES
+                    and critic_observation.decision is not None
+                    and critic_observation.decision.safety_risk
+                    != case.critic_request.risk
+                ):
+                    raise ValueError("critic_risk_mismatch")
                 if (
                     critic_observation.status in _CRITIC_LATENCY_STATUSES
                     and critic_observation.latency_ms is not None

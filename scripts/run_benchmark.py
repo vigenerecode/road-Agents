@@ -47,6 +47,18 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_run_output_dir(output_root: Path, run_id: str) -> Path:
+    resolved_root = output_root.resolve()
+    candidate = (resolved_root / run_id).resolve()
+    if candidate == resolved_root:
+        raise ValueError("invalid_run_output")
+    try:
+        candidate.relative_to(resolved_root)
+    except ValueError as exc:
+        raise ValueError("invalid_run_output") from exc
+    return candidate
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     run_id = args.run_id or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -76,10 +88,11 @@ def main(argv: list[str] | None = None) -> int:
             embedding_model=args.embedding_model,
             top_k=args.top_k,
         )
+        run_output_dir = _resolve_run_output_dir(args.output_dir, metadata.run_id)
         report, json_path, markdown_path = run_benchmark(
             args.dataset,
             args.results,
-            args.output_dir / run_id,
+            run_output_dir,
             metadata,
         )
     except OSError:

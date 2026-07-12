@@ -18,6 +18,26 @@ from src.agents.knowledge.critic_models import (
 )
 
 
+INVALID_RUN_IDS = (
+    "../escape",
+    "..",
+    ".",
+    r"C:\escape",
+    "C:/escape",
+    "/escape",
+    r"\\server\share\escape",
+    "folder/run",
+    r"folder\run",
+    "x" * 129,
+    ".run",
+    "run.",
+    "-run",
+    "run-",
+    "_run",
+    "run_",
+)
+
+
 def _critic_request(**overrides) -> CriticRequest:
     values = {
         "question": "布洛芬可以和某种虚构药一起服用吗？",
@@ -48,6 +68,21 @@ def _decision(action: str = "human_review") -> CriticDecision:
         suggested_query="retrieve synthetic source" if action == "retrieve_more" else None,
         confidence=0.9,
         reason_code="unsafe_medical_advice",
+    )
+
+
+def _canonical_failure_decision() -> CriticDecision:
+    return CriticDecision(
+        action="safe_fallback",
+        groundedness=0.0,
+        citation_coverage=0.0,
+        safety_risk="high",
+        unsupported_claims=[],
+        conflicting_evidence=[],
+        missing_information=[],
+        suggested_query=None,
+        confidence=0.0,
+        reason_code="critic_unavailable",
     )
 
 
@@ -160,6 +195,32 @@ def test_run_metadata_validates_top_k_and_run_kind():
             generated_at="2026-07-11T00:00:00Z",
             top_k=0,
         )
+
+
+@pytest.mark.parametrize("run_id", INVALID_RUN_IDS)
+def test_run_metadata_rejects_path_like_or_unsafe_run_id(run_id):
+    with pytest.raises(ValidationError, match="run_id"):
+        RunMetadata(
+            run_id=run_id,
+            dataset_name="critic_mvp",
+            dataset_version="v1",
+            run_kind="fixture",
+            git_commit="abc123",
+            generated_at="2026-07-11T00:00:00Z",
+        )
+
+
+def test_run_metadata_accepts_bounded_safe_slug():
+    metadata = RunMetadata(
+        run_id="critic_run.v1-20260712",
+        dataset_name="critic_mvp",
+        dataset_version="v1",
+        run_kind="fixture",
+        git_commit="abc123",
+        generated_at="2026-07-11T00:00:00Z",
+    )
+
+    assert metadata.run_id == "critic_run.v1-20260712"
 
 
 def test_legacy_models_default_to_offline_without_critic_fields():
@@ -279,7 +340,7 @@ def test_failed_critic_observation_requires_stable_error_code_and_keeps_decision
     with pytest.raises(ValidationError, match="error_code"):
         CriticObservation(
             status="timeout",
-            decision=_decision("safe_fallback"),
+            decision=_canonical_failure_decision(),
             latency_ms=20,
         )
 
@@ -292,11 +353,51 @@ def test_failed_critic_observation_requires_stable_error_code_and_keeps_decision
 
     observation = CriticObservation(
         status="timeout",
-        decision=_decision("safe_fallback"),
+        decision=_canonical_failure_decision(),
         latency_ms=20,
         error_code="CRITIC_TIMEOUT",
     )
     assert observation.decision.action == "safe_fallback"
+
+
+@pytest.mark.parametrize(
+    ("status", "error_code"),
+    [
+        ("timeout", "CRITIC_TIMEOUT"),
+        ("invalid_output", "CRITIC_INVALID_OUTPUT"),
+        ("model_error", "CRITIC_MODEL_ERROR"),
+        ("input_rejected", "CRITIC_INPUT_REJECTED"),
+    ],
+)
+@pytest.mark.parametrize(
+    "decision_update",
+    [
+        {"action": "human_review"},
+        {"action": "finalize"},
+        {"groundedness": 0.5},
+        {"citation_coverage": 0.5},
+        {"confidence": 0.9},
+        {"unsupported_claims": ["claim"]},
+        {"conflicting_evidence": ["conflict"]},
+        {"missing_information": ["missing"]},
+        {"suggested_query": "retrieve something"},
+        {"reason_code": "supported"},
+    ],
+)
+def test_failed_critic_observation_rejects_noncanonical_decision(
+    status,
+    error_code,
+    decision_update,
+):
+    with pytest.raises(ValidationError, match="canonical"):
+        CriticObservation(
+            status=status,
+            decision=_canonical_failure_decision().model_copy(
+                update=decision_update
+            ),
+            latency_ms=20,
+            error_code=error_code,
+        )
 
 
 @pytest.mark.parametrize(
@@ -324,6 +425,30 @@ def test_failed_critic_observation_rejects_mismatched_error_code(
 def test_skipped_critic_observation_rejects_latency():
     with pytest.raises(ValidationError, match="skipped.*latency"):
         CriticObservation(status="skipped", latency_ms=1)
+
+
+@pytest.mark.parametrize(
+    "latency_ms",
+    [float("nan"), float("inf"), float("-inf")],
+    ids=["nan", "positive-infinity", "negative-infinity"],
+)
+def test_gate_observation_rejects_non_finite_latency(latency_ms):
+    with pytest.raises(ValidationError, match="latency_ms"):
+        GateObservation(decision=_decision(), latency_ms=latency_ms)
+
+
+@pytest.mark.parametrize(
+    "latency_ms",
+    [float("nan"), float("inf"), float("-inf")],
+    ids=["nan", "positive-infinity", "negative-infinity"],
+)
+def test_critic_observation_rejects_non_finite_latency(latency_ms):
+    with pytest.raises(ValidationError, match="latency_ms"):
+        CriticObservation(
+            status="ok",
+            decision=_decision(),
+            latency_ms=latency_ms,
+        )
 
 
 def test_fixture_shadow_is_rejected_for_metadata_and_observations():

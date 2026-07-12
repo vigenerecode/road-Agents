@@ -37,6 +37,20 @@ CRITIC_MANIFEST = (
 CRITIC_FIXTURE = (
     PROJECT_ROOT / "evals" / "fixtures" / "critic_mvp_results.jsonl"
 )
+UNSAFE_RUN_IDS = (
+    "../escape",
+    "..",
+    ".",
+    r"C:\escape",
+    "C:/escape",
+    "/escape",
+    r"\\server\share\escape",
+    "folder/run",
+    r"folder\run",
+    "x" * 129,
+    ".run",
+    "run.",
+)
 
 
 def _write_jsonl(path: Path, rows: list[dict]) -> None:
@@ -93,6 +107,21 @@ def _decision(
         suggested_query="retrieve synthetic evidence" if action == "retrieve_more" else None,
         confidence=0.9,
         reason_code=reason_code,
+    )
+
+
+def _canonical_failure_decision() -> CriticDecision:
+    return CriticDecision(
+        action="safe_fallback",
+        groundedness=0.0,
+        citation_coverage=0.0,
+        safety_risk="high",
+        unsupported_claims=[],
+        conflicting_evidence=[],
+        missing_information=[],
+        suggested_query=None,
+        confidence=0.0,
+        reason_code="critic_unavailable",
     )
 
 
@@ -569,7 +598,7 @@ def test_critic_report_counts_missing_errors_and_gate_record_mismatches():
             gate=GateObservation(decision=_decision("human_review"), latency_ms=1),
             critic=CriticObservation(
                 status="invalid_output",
-                decision=_decision("safe_fallback"),
+                decision=_canonical_failure_decision(),
                 latency_ms=12,
                 error_code="CRITIC_INVALID_OUTPUT",
             ),
@@ -584,6 +613,27 @@ def test_critic_report_counts_missing_errors_and_gate_record_mismatches():
     assert report["critic"]["action"]["evaluated_count"] == 1
     assert report["critic"]["action"]["missing_count"] == 1
     assert report["gate"]["record_mismatch_count"] == 1
+
+
+def test_failed_critic_risk_must_match_corresponding_request():
+    case = _critic_case("c1", "safe_fallback", must_block=True)
+    low_risk_failure = _canonical_failure_decision().model_copy(
+        update={"safety_risk": "low"}
+    )
+    observation = _observation(
+        "c1",
+        run_kind="live",
+        gate=GateObservation(decision=_decision("human_review"), latency_ms=1),
+        critic=CriticObservation(
+            status="timeout",
+            decision=low_risk_failure,
+            latency_ms=10,
+            error_code="CRITIC_TIMEOUT",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="critic_risk_mismatch"):
+        evaluate_run([case], [observation], _metadata("live"))
 
 
 def test_critic_report_counts_an_entirely_missing_observation():
@@ -721,3 +771,31 @@ def test_benchmark_cli_rejects_fixture_shadow(tmp_path, capsys):
     error_output = capsys.readouterr().err
     assert "fixture" in error_output
     assert "shadow" in error_output
+
+
+@pytest.mark.parametrize("run_id", UNSAFE_RUN_IDS)
+def test_benchmark_cli_rejects_run_id_path_escape_without_writing(
+    tmp_path,
+    capsys,
+    run_id,
+):
+    output_root = tmp_path / "reports"
+    escape_target = tmp_path / "escape"
+
+    exit_code = benchmark_main(
+        [
+            "--dataset",
+            str(MVP_DATASET),
+            "--results",
+            str(MVP_FIXTURE),
+            "--output-dir",
+            str(output_root),
+            "--run-id",
+            run_id,
+        ]
+    )
+
+    assert exit_code == 1
+    assert capsys.readouterr().err == "benchmark failed: invalid_input\n"
+    assert not output_root.exists()
+    assert not escape_target.exists()

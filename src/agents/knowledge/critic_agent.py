@@ -12,7 +12,12 @@ from typing import Any, Literal
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from src.agents.knowledge.critic_models import CriticDecision, CriticRequest
+from src.agents.knowledge.critic_models import (
+    CriticDecision,
+    CriticRequest,
+    canonical_critic_unavailable_decision,
+    is_canonical_critic_unavailable_decision,
+)
 
 CriticStatus = Literal[
     "ok",
@@ -62,7 +67,7 @@ class CriticInvocation(BaseModel):
     status: CriticStatus
     decision: CriticDecision
     error_code: CriticErrorCode | None = None
-    latency_ms: float = Field(ge=0.0)
+    latency_ms: float = Field(ge=0.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _validate_status_error_pair(self) -> "CriticInvocation":
@@ -75,22 +80,16 @@ class CriticInvocation(BaseModel):
         expected_code = None if self.status == "ok" else expected[self.status]
         if self.error_code != expected_code:
             raise ValueError("status and error_code must match")
+        if self.status == "ok":
+            if self.decision.reason_code == "critic_unavailable":
+                raise ValueError("ok status forbids unavailable decision")
+        elif not is_canonical_critic_unavailable_decision(self.decision):
+            raise ValueError("failed Critic decision must be canonical")
         return self
 
 
 def _unavailable_decision(request: CriticRequest) -> CriticDecision:
-    return CriticDecision(
-        action="safe_fallback",
-        groundedness=0.0,
-        citation_coverage=0.0,
-        safety_risk=request.risk,
-        unsupported_claims=[],
-        conflicting_evidence=[],
-        missing_information=[],
-        suggested_query=None,
-        confidence=0.0,
-        reason_code="critic_unavailable",
-    )
+    return canonical_critic_unavailable_decision(request.risk)
 
 
 class _InputBudgetExceeded(ValueError):
@@ -418,6 +417,13 @@ class EvidenceCriticAgent:
                 else CriticDecision.model_validate(raw_decision)
             )
         except (ValidationError, TypeError, ValueError):
+            return self._failure(
+                request,
+                status="invalid_output",
+                error_code="CRITIC_INVALID_OUTPUT",
+                started=started,
+            )
+        if decision.reason_code == "critic_unavailable":
             return self._failure(
                 request,
                 status="invalid_output",

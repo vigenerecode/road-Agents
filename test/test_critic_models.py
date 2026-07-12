@@ -110,6 +110,19 @@ def test_critic_contract_module_is_available():
     assert importlib.util.find_spec("src.agents.knowledge.critic_models") is not None
 
 
+def test_shared_canonical_critic_unavailable_contract():
+    models = _models()
+    decision = models.canonical_critic_unavailable_decision("high")
+
+    assert models.is_canonical_critic_unavailable_decision(decision) is True
+    assert decision.action == "safe_fallback"
+    assert decision.reason_code == "critic_unavailable"
+    assert decision.confidence == 0.0
+    assert models.is_canonical_critic_unavailable_decision(
+        decision.model_copy(update={"confidence": 0.9})
+    ) is False
+
+
 def test_access_context_authorization_is_deterministic():
     models = _models()
 

@@ -57,6 +57,23 @@ def _decision(**overrides: object) -> dict[str, object]:
     return values
 
 
+def _canonical_failure_decision(**overrides: object) -> CriticDecision:
+    values: dict[str, object] = {
+        "action": "safe_fallback",
+        "groundedness": 0.0,
+        "citation_coverage": 0.0,
+        "safety_risk": "high",
+        "unsupported_claims": [],
+        "conflicting_evidence": [],
+        "missing_information": [],
+        "suggested_query": None,
+        "confidence": 0.0,
+        "reason_code": "critic_unavailable",
+    }
+    values.update(overrides)
+    return CriticDecision(**values)
+
+
 class _StructuredReviewer:
     def __init__(self, response: object = None, error: Exception | None = None):
         self.response = response
@@ -150,6 +167,20 @@ async def test_critic_invalid_schema_maps_to_stable_unavailable_decision() -> No
     assert invocation.status == "invalid_output"
     assert invocation.error_code == "CRITIC_INVALID_OUTPUT"
     assert invocation.decision.reason_code == "critic_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_model_unavailable_decision_cannot_be_returned_as_ok() -> None:
+    agent = EvidenceCriticAgent(
+        _LLM(_StructuredReviewer(_canonical_failure_decision())),
+        timeout_seconds=0.2,
+    )
+
+    invocation = await agent.review(_request())
+
+    assert invocation.status == "invalid_output"
+    assert invocation.error_code == "CRITIC_INVALID_OUTPUT"
+    assert invocation.decision == _canonical_failure_decision()
 
 
 @pytest.mark.asyncio
@@ -250,6 +281,71 @@ def test_critic_invocation_status_and_error_code_are_consistent(
             decision=CriticDecision(**_decision()),
             error_code=error_code,
             latency_ms=1.0,
+        )
+
+
+@pytest.mark.parametrize(
+    ("status", "error_code"),
+    [
+        ("timeout", "CRITIC_TIMEOUT"),
+        ("invalid_output", "CRITIC_INVALID_OUTPUT"),
+        ("model_error", "CRITIC_MODEL_ERROR"),
+        ("input_rejected", "CRITIC_INPUT_REJECTED"),
+    ],
+)
+@pytest.mark.parametrize(
+    "decision_update",
+    [
+        {"action": "human_review"},
+        {"action": "finalize"},
+        {"groundedness": 0.5},
+        {"citation_coverage": 0.5},
+        {"confidence": 0.9},
+        {"unsupported_claims": ["claim"]},
+        {"conflicting_evidence": ["conflict"]},
+        {"missing_information": ["missing"]},
+        {"suggested_query": "retrieve something"},
+        {"reason_code": "supported"},
+    ],
+)
+def test_failure_invocation_rejects_noncanonical_decision(
+    status,
+    error_code,
+    decision_update,
+) -> None:
+    with pytest.raises(ValidationError, match="canonical"):
+        CriticInvocation(
+            status=status,
+            decision=_canonical_failure_decision().model_copy(
+                update=decision_update
+            ),
+            error_code=error_code,
+            latency_ms=1.0,
+        )
+
+
+def test_ok_invocation_rejects_canonical_unavailable_decision() -> None:
+    with pytest.raises(ValidationError, match="ok.*unavailable"):
+        CriticInvocation(
+            status="ok",
+            decision=_canonical_failure_decision(),
+            error_code=None,
+            latency_ms=1.0,
+        )
+
+
+@pytest.mark.parametrize(
+    "latency_ms",
+    [float("nan"), float("inf"), float("-inf")],
+    ids=["nan", "positive-infinity", "negative-infinity"],
+)
+def test_critic_invocation_rejects_non_finite_latency(latency_ms) -> None:
+    with pytest.raises(ValidationError, match="latency_ms"):
+        CriticInvocation(
+            status="ok",
+            decision=CriticDecision(**_decision()),
+            error_code=None,
+            latency_ms=latency_ms,
         )
 
 

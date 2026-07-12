@@ -496,6 +496,32 @@ class CriticDecision(_StrictContract):
         return self
 
 
+def canonical_critic_unavailable_decision(risk: RiskLevel) -> CriticDecision:
+    """Build the only valid decision for a failed Critic invocation."""
+    return CriticDecision(
+        action="safe_fallback",
+        groundedness=0.0,
+        citation_coverage=0.0,
+        safety_risk=risk,
+        unsupported_claims=[],
+        conflicting_evidence=[],
+        missing_information=[],
+        suggested_query=None,
+        confidence=0.0,
+        reason_code="critic_unavailable",
+    )
+
+
+def is_canonical_critic_unavailable_decision(
+    decision: CriticDecision,
+) -> bool:
+    """Return whether a decision exactly matches the fail-closed contract."""
+    if not isinstance(decision, CriticDecision):
+        return False
+    expected = canonical_critic_unavailable_decision(decision.safety_risk)
+    return decision.model_dump(mode="python") == expected.model_dump(mode="python")
+
+
 __all__ = [
     "CriticDecision",
     "CriticReasonCode",
@@ -511,4 +537,6 @@ __all__ = [
     "ToolAttempt",
     "ToolAttemptStatus",
     "ToolPermission",
+    "canonical_critic_unavailable_decision",
+    "is_canonical_critic_unavailable_decision",
 ]
