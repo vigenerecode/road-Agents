@@ -356,3 +356,12 @@
 - P8 “有来源药物科普”不能用无语义的 `supported=true` 占位 claim；v2 使用明确的虚构药物相互作用风险与专业评估 claim，再由生产 Gate 确定性渲染。
 - 最终 fresh 证据为 Python 3.11.9、`1001 passed, 4 skipped`、Alembic sentinel 往返、Compose 三配置、minimal/standard 生命周期、P8 4/4、Milvus 精确 allowlist 6 文件和隐私/manifest/diff 检查。
 - 子代理平台 429 是当前最终 review 的外部限制，不能把“已安排”写成“已通过”；在 Critical/Important=0 的实际结论返回前，完成状态仍为 pending。
+
+## 2026-07-12 P6-P8 主线程最终审计发现
+
+- 只在纯 Gate 测试原字符串比较不够；若生产 Runner 在 Gate 前调用 `.strip()`，前导空格、尾随换行和 NBSP 会被消除后放行。安全边界必须保留非空模型原文，仅对全空白答案使用固定兜底。
+- 原始异常即使暂时不会被 Runner/trace 输出，也不应进入共享 `ToolResult`；治理层应只保留稳定错误类型和固定消息，避免未来调用方意外暴露 `str(exc)`。
+- Milvus allowlist 的口径必须说明扫描模式：同时匹配 Milvus/pymilvus/etcd/Attu 时，`scripts/verify_local.ps1` 因保存残留检测模式而属于合法命中，因此广义 allowlist 是 7 个文件；运行时依赖和服务仍为 0。
+- Docker CLI 存在不等于 engine ready；standard 首次实跑因 Docker Desktop 未启动而失败，启动 engine 并确认 `docker info` 后原命令通过。生命周期脚本正确 fail-fast，未留下半创建资源。
+- final `dd0aa8c` 的 fresh 证据为 Python 3.11.9、`1004 passed, 4 skipped`、final-head Alembic 往返、Compose 三配置、minimal/standard smoke、P8 4/4、live exit 20、隐私/manifest/raw-exception/diff/资源残留扫描通过。
+- 按用户最新指令，最终结论来自主线程逐项复审而非新子 agent：发现的 2 个 Important 均已修复，复审后 Critical=0、Important=0。

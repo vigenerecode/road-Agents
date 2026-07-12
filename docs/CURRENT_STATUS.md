@@ -153,3 +153,14 @@ P05-H：已完成并提交（`5a5239e`）
 - Milvus allowlist 精确为 6 个 migration/兼容拒绝/测试文件，运行时违规 0；P8 v2 产物无敏感 JSON key、DSN、本机用户路径、traceback、secret/canary。live 缺 key 实跑返回 exit 20 与 `live_demo_skipped:model_key_missing`。
 
 限制保持不变：fixture/synthetic 不代表真实临床或模型质量；Critic 保持 shadow，P4-D 不在范围；共享主工作区仍含其他任务修改，本 Goal 不回滚、不暂存、不提交这些修改。
+
+## P6-P8 主线程最终审计收口（2026-07-12，`dd0aa8c`）
+
+> 按用户最新指令，本轮不使用子 agent，由主线程对 `c52de31..HEAD` 逐项复审。此前 reviewer 429 pending 状态由本节覆盖。
+
+- 审计发现并修复 2 个 Important：生产 Runner 在 Gate 前 `.strip()` 候选答案，导致外层空白可绕过原字符串绑定；`ToolExecutor` 把 `str(last_error)` 保存在共享 `ToolResult.error_message`。对应提交为 `96a36d4`、`dd0aa8c`，均有 RED -> GREEN 回归。
+- 修复后复审结论：Critical=0，Important=0。fixture/synthetic、Critic shadow、未执行真实 live 模型和共享工作区外部修改仍是明确限制，不计为代码缺陷。
+- final detached worktree `dd0aa8c` 使用全新 Python 3.11.9 venv；`verify_local.ps1` 全 PASS，全量 `pytest` 为 `1004 passed, 4 skipped in 78.37s`，并通过 pip check、`import src.main`、compileall、6 个 PowerShell parser、P8 4/4、Compose default/files/graph、残留扫描和 `git diff --check`。
+- final-head Alembic 独立 PostgreSQL 在端口 `15438` 完成 `upgrade 56b80cf07752 -> head -> downgrade -1 -> head`；revision、列名、comment、sentinel 原值三阶段通过，专属容器、网络、端口和 bind data 已清理。
+- final-head minimal `18486` 与 standard `18487` 均完成 start/smoke/P8/stop；standard PostgreSQL `15437`、Redis `16382` ready，Redis UI `18004`；停止后全部端口与专属 Compose project 释放。
+- live 缺 key 返回 exit 20；P8 v2 manifest 15/15；广义 Milvus/etcd/Attu 名称 allowlist 为 7 个文件（含扫描器自身），运行时违规 0；P8 隐私扫描、源码 raw-exception 扫描和最终资源残留检查均为 0。

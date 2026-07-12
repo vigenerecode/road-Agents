@@ -291,3 +291,14 @@
 - minimal `18384` 和 standard `18385` 实跑 smoke/P8/stop；standard PostgreSQL `15433`、Redis `16380` ready；所有验收端口和 Compose project 已释放。
 - P8 v2 fixture 4/4；live 缺 key 实跑 exit 20；Milvus 精确 allowlist 6 文件、运行时违规 0；fixture 敏感键/DSN/路径/异常/secret 扫描 0。
 - 最终只读 reviewer 的平台请求连续遭遇 429；尚未获得最终 Critical/Important=0 结论，因此 Goal 暂不标记 complete。
+
+## 2026-07-12 P6-P8 主线程最终审计与修复
+
+- 用户最新指令要求停止使用子 agent；已立即中止刚触发的 reviewer，并由主线程串行审计 `c52de31..2f34f02`。
+- 发现 Important 1：`react_runner.py` 在 direct-final、Critic 补检索 final 和 CriticRequest 构造前 `.strip()` 候选答案。新增 3 个 Runner 级 outer-whitespace 用例先得到 `3 failed`，修复后 Runner/Gate 为 `292 passed`；提交 `96a36d4`。
+- 发现 Important 2：`tool_executor.py` 在重试耗尽后保存 `str(last_error)`。安全契约先 RED，再改为固定“工具执行失败”；Registry/Runner/log/trace/API 回归 `177 passed`；提交 `dd0aa8c`。
+- final detached worktree + 全新 Python 3.11.9 venv：`verify_local.ps1` 全 PASS；`1004 passed, 4 skipped in 78.37s`，pip/import/compileall、parser、P8 4/4、Compose 三配置及内置扫描全部通过。
+- final-head minimal `18486` 通过且依赖均 disabled；standard `18487` 通过，PostgreSQL `15437`、Redis `16382` ready，Redis UI `18004`；两个模式均完成 P8/stop/端口释放，专属 Compose project 清理。
+- final-head Alembic 在独立 PostgreSQL `15438` 完成旧 head -> head -> downgrade -1 -> head；三阶段 revision/列/comment/sentinel 均通过，资源已清理。
+- live 缺 key exit 20；Milvus/etcd/Attu 广义 allowlist 7 文件、运行时违规 0；P8 v2 隐私、manifest 15/15、源码 raw-exception、git diff 和 Docker/端口残留检查通过。
+- 主线程修复后复审结论为 Critical=0、Important=0；真实 LLM/临床质量仍未验证，Critic 继续 shadow。

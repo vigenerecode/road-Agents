@@ -162,3 +162,17 @@
 | 最终独立 reviewer | pending | reviewer 平台请求被 429 中断；必须取得 Critical=0、Important=0 后才能完成 Goal |
 
 最终代码验证目标为 `15d439bccb2c6bdf8b30e5a62ffe46cd9198cd3b`；共享工作区外部修改不属于本 Goal，也不得为追求全局 clean 而回滚或误提交。
+
+## 2026-07-12 P6-P8 主线程最终审计
+
+> 本节覆盖上文 reviewer pending 和旧验证目标；按用户最新指令不再使用子 agent。
+
+| 工作项 | 状态 | 实际验收 |
+| --- | --- | --- |
+| 原始答案 Gate 绑定 | complete | `96a36d4`；Runner 级普通空格、尾随换行、NBSP 先 RED 后 GREEN |
+| 工具异常文本脱敏 | complete | `dd0aa8c`；共享 ToolResult 只保留异常类型和固定文案，安全回归 `177 passed` |
+| 主线程最终复审 | complete | 逐项核对 P6/P4-AB/P7/P4-C/P8/P0.5；修复后 Critical=0、Important=0 |
+| final fresh 验收 | complete | Python 3.11.9；`1004 passed, 4 skipped`；verify、final-head Alembic、双模式 smoke、P8、扫描和资源清理通过 |
+| 文档与提交 | complete | 精确暂存本节和另外三份指定文档的新收口区块，不包含共享外部修改 |
+
+最终代码验证目标为 `dd0aa8c`；不 push、PR 或发布，`app/**` 和其他并行任务仍不属于本 Goal。
