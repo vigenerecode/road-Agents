@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -13,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 
 from src import main as main_module
 from src.core.config import Settings
+from src.services import dependency_health as dependency_health_module
 from src.services.dependency_health import collect_dependency_health
 
 
@@ -249,6 +252,151 @@ async def test_slow_sync_and_async_probes_timeout_independently_and_concurrently
     assert body["dependencies"]["minio"]["code"] == "MINIO_TIMEOUT"
     assert body["dependencies"]["redis"]["message"] == "依赖检查超时"
     assert body["dependencies"]["minio"]["message"] == "依赖检查超时"
+
+
+async def test_repeated_sync_probe_timeouts_keep_executor_capacity_bounded(
+    monkeypatch,
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        APP_RUNTIME_MODE="minimal",
+        DEPENDENCY_CHECK_TIMEOUT_SECONDS=0.03,
+    )
+    release = threading.Event()
+    counter_lock = threading.Lock()
+    started_count = 0
+    finished_count = 0
+    submitted_count = 0
+    thread_names: set[str] = set()
+    original_submit = dependency_health_module._SYNC_PROBE_EXECUTOR.submit
+
+    def recording_submit(*args, **kwargs):
+        nonlocal submitted_count
+        with counter_lock:
+            submitted_count += 1
+        return original_submit(*args, **kwargs)
+
+    monkeypatch.setattr(
+        dependency_health_module._SYNC_PROBE_EXECUTOR,
+        "submit",
+        recording_submit,
+    )
+
+    def permanently_blocked_vector_status() -> dict[str, object]:
+        nonlocal finished_count, started_count
+        with counter_lock:
+            started_count += 1
+            thread_names.add(threading.current_thread().name)
+        try:
+            release.wait()
+            return healthy_vector_status()
+        finally:
+            with counter_lock:
+                finished_count += 1
+
+    async def collect_once() -> dict[str, object]:
+        return await collect_dependency_health(
+            settings=settings,
+            db_engine=SimpleNamespace(connect=_raise_if_called),
+            redis_factory=_raise_if_called,
+            minio_factory=_raise_if_called,
+            vector_status_factory=permanently_blocked_vector_status,
+            neo4j_factory=_raise_if_called,
+        )
+
+    try:
+        started = time.perf_counter()
+        first_wave = await asyncio.gather(*(collect_once() for _ in range(48)))
+        first_elapsed = time.perf_counter() - started
+
+        try:
+            default_executor_result = await asyncio.wait_for(
+                asyncio.to_thread(lambda: "default-executor-free"),
+                timeout=0.2,
+            )
+        except TimeoutError:
+            default_executor_result = "default-executor-blocked"
+
+        with counter_lock:
+            first_started_count = started_count
+            first_submitted_count = submitted_count
+
+        started = time.perf_counter()
+        second_wave = await asyncio.gather(*(collect_once() for _ in range(48)))
+        second_elapsed = time.perf_counter() - started
+
+        assert first_elapsed < 0.3
+        assert second_elapsed < 0.3
+        assert default_executor_result == "default-executor-free"
+        assert first_started_count <= 8
+        assert first_submitted_count <= 8
+        assert started_count == first_started_count
+        assert submitted_count == first_submitted_count
+        assert thread_names
+        assert all(name.startswith("dependency-health") for name in thread_names)
+        for body in (*first_wave, *second_wave):
+            vector = body["dependencies"]["vector_store"]
+            assert vector["enabled"] is True
+            assert vector["ok"] is False
+            assert vector["ready"] is False
+            assert vector["code"] == "VECTOR_STORE_TIMEOUT"
+            assert vector["message"] == "依赖检查超时"
+            assert vector["latency_ms"] >= 0
+    finally:
+        release.set()
+        cleanup_deadline = asyncio.get_running_loop().time() + 2.0
+        while True:
+            with counter_lock:
+                all_started_probes_finished = finished_count == started_count
+            if all_started_probes_finished:
+                break
+            if asyncio.get_running_loop().time() >= cleanup_deadline:
+                raise AssertionError("timed out cleaning up sync probe workers")
+            await asyncio.sleep(0.01)
+
+
+async def test_cancelled_queued_sync_probes_keep_capacity_reserved(
+    monkeypatch,
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        APP_RUNTIME_MODE="minimal",
+        DEPENDENCY_CHECK_TIMEOUT_SECONDS=0.01,
+    )
+    submitted: list[Future[dict[str, object]]] = []
+
+    def submit_without_starting(*_args, **_kwargs):
+        future: Future[dict[str, object]] = Future()
+        submitted.append(future)
+        return future
+
+    monkeypatch.setattr(
+        dependency_health_module._SYNC_PROBE_EXECUTOR,
+        "submit",
+        submit_without_starting,
+    )
+
+    async def collect_once() -> dict[str, object]:
+        return await collect_dependency_health(
+            settings=settings,
+            vector_status_factory=healthy_vector_status,
+        )
+
+    try:
+        first_wave = await asyncio.gather(*(collect_once() for _ in range(8)))
+        first_submitted_count = len(submitted)
+        second_wave = await asyncio.gather(*(collect_once() for _ in range(8)))
+
+        assert 0 < first_submitted_count <= 8
+        assert len(submitted) == first_submitted_count
+        for body in (*first_wave, *second_wave):
+            assert body["dependencies"]["vector_store"]["code"] == (
+                "VECTOR_STORE_TIMEOUT"
+            )
+    finally:
+        for future in submitted:
+            if not future.done():
+                future.set_result(healthy_vector_status())
 
 
 async def test_sync_redis_factory_and_ping_each_obey_probe_timeout() -> None:

@@ -4,6 +4,8 @@ import asyncio
 import inspect
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import BoundedSemaphore
 from typing import Any
 
 from sqlalchemy import text
@@ -23,6 +25,13 @@ _REQUIRED_VECTOR_COLLECTIONS = ("knowledge_docs",)
 _DISABLED_MESSAGE = "依赖未启用"
 _TIMEOUT_MESSAGE = "依赖检查超时"
 _VECTOR_NOT_READY_MESSAGE = "证据库尚未就绪"
+# Match submission capacity to workers so the executor cannot build a backlog.
+_SYNC_PROBE_MAX_WORKERS = 8
+_SYNC_PROBE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_SYNC_PROBE_MAX_WORKERS,
+    thread_name_prefix="dependency-health",
+)
+_SYNC_PROBE_SLOTS = BoundedSemaphore(_SYNC_PROBE_MAX_WORKERS)
 
 
 class _ProbeFailed(Exception):
@@ -185,10 +194,33 @@ async def _call_maybe_async(
     )
     if is_async:
         return await callable_obj(*args)
-    value = await asyncio.to_thread(callable_obj, *args)
+    # A probe timeout cancels only the wait; the slot remains reserved until
+    # the underlying sync call actually finishes (or is dequeued and runs).
+    value = await asyncio.shield(
+        asyncio.wrap_future(_submit_sync_probe(callable_obj, *args))
+    )
     if await_sync_result and inspect.isawaitable(value):
         return await value
     return value
+
+
+def _submit_sync_probe(
+    callable_obj: Callable[..., Any],
+    *args: Any,
+) -> Future[Any]:
+    if not _SYNC_PROBE_SLOTS.acquire(blocking=False):
+        raise TimeoutError
+    try:
+        future = _SYNC_PROBE_EXECUTOR.submit(callable_obj, *args)
+    except BaseException:
+        _SYNC_PROBE_SLOTS.release()
+        raise
+    future.add_done_callback(_release_sync_probe_slot)
+    return future
+
+
+def _release_sync_probe_slot(_future: Future[Any]) -> None:
+    _SYNC_PROBE_SLOTS.release()
 
 
 async def _resolve_dependency(value: Any, loader: Callable[[], Any]) -> Any:
