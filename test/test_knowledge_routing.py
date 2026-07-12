@@ -114,6 +114,7 @@ async def test_answer_knowledge_question_rejects_unknown_mode():
 @pytest.mark.asyncio
 async def test_run_knowledge_react_records_mode_start(monkeypatch):
     from src.agents.knowledge import react_runner as react_runner_module
+    from src.agents.knowledge import critic_agent as critic_agent_module
     from src.agents.knowledge import tool_registry_factory
     from src.infra import agent_trace
 
@@ -129,14 +130,40 @@ async def test_run_knowledge_react_records_mode_start(monkeypatch):
         def record(self, **kwargs):
             captured["events"].append(kwargs)
 
+    class FakeCriticAgent:
+        def __init__(self, llm, *, timeout_seconds, rubric_version):
+            captured["critic_agent"] = {
+                "llm": llm,
+                "timeout_seconds": timeout_seconds,
+                "rubric_version": rubric_version,
+            }
+
+    class FakeChatModel:
+        def __init__(self, **kwargs):
+            captured["critic_model_kwargs"] = kwargs
+
     class FakeRunner:
-        def __init__(self, *, llm, registry, max_steps, tracer, role):
+        def __init__(
+            self,
+            *,
+            llm,
+            registry,
+            max_steps,
+            tracer,
+            role,
+            critic,
+            critic_mode,
+            critic_min_confidence,
+        ):
             captured["runner"] = {
                 "llm": llm,
                 "registry": registry,
                 "max_steps": max_steps,
                 "tracer": tracer,
                 "role": role,
+                "critic": critic,
+                "critic_mode": critic_mode,
+                "critic_min_confidence": critic_min_confidence,
             }
 
         async def run(self, question):
@@ -152,6 +179,16 @@ async def test_run_knowledge_react_records_mode_start(monkeypatch):
     monkeypatch.setattr(tool_registry_factory, "build_tool_registry", lambda _deps: "registry")
     monkeypatch.setattr(agent_trace, "AgentTracer", FakeTracer)
     monkeypatch.setattr(react_runner_module, "ReActToolRunner", FakeRunner)
+    monkeypatch.setattr(critic_agent_module, "EvidenceCriticAgent", FakeCriticAgent)
+    monkeypatch.setattr(knowledge_agent, "ChatDeepSeek", FakeChatModel)
+    monkeypatch.setattr(knowledge_agent.settings, "CRITIC_MODE", "shadow")
+    monkeypatch.setattr(knowledge_agent.settings, "CRITIC_TIMEOUT_SECONDS", 3.5)
+    monkeypatch.setattr(knowledge_agent.settings, "CRITIC_MIN_CONFIDENCE", 0.8)
+    monkeypatch.setattr(
+        knowledge_agent.settings,
+        "CRITIC_RUBRIC_VERSION",
+        "medical_critic_v1",
+    )
 
     await knowledge_agent.run_knowledge_react(
         "问题",
@@ -168,6 +205,17 @@ async def test_run_knowledge_react_records_mode_start(monkeypatch):
     }
     assert captured["tracer_kwargs"] == {}
     assert captured["runner"]["role"] == "patient"
+    assert captured["runner"]["critic_mode"] == "shadow"
+    assert captured["runner"]["critic_min_confidence"] == 0.8
+    assert captured["runner"]["critic"] is not deps.llm
+    assert captured["critic_agent"]["timeout_seconds"] == 3.5
+    assert captured["critic_agent"]["rubric_version"] == "medical_critic_v1"
+    assert captured["critic_agent"]["llm"] is not deps.llm
+    assert captured["critic_model_kwargs"] == {
+        "model": knowledge_agent.settings.CHAT_MODEL,
+        "api_key": knowledge_agent.settings.DEEPSEEK_API_KEY,
+        "temperature": 0,
+    }
 
 
 def _tool_runtime(context: UserContext) -> ToolRuntime:

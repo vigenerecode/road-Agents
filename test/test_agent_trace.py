@@ -192,6 +192,63 @@ def test_gate_event_codes_are_allowlisted_without_payload(event_code):
     assert CANARY not in json.dumps(event.to_dict(), ensure_ascii=False)
 
 
+@pytest.mark.parametrize(
+    ("event_code", "status"),
+    [
+        ("CRITIC_SHADOW_REVIEWED", "ok"),
+        ("CRITIC_SHADOW_UNAVAILABLE", "timeout"),
+        ("CRITIC_ENFORCE_REVIEWED", "ok"),
+        ("CRITIC_ENFORCE_UNAVAILABLE", "failed"),
+    ],
+)
+def test_model_critic_trace_is_allowlisted_bounded_metadata_only(
+    tmp_path, event_code, status,
+):
+    tracer = AgentTracer(persist=True, trace_dir=str(tmp_path))
+
+    event = tracer.record(
+        node="model_critic",
+        status=status,
+        event_code=event_code,
+        latency_ms=321,
+        thought=CANARY,
+        arguments={
+            "question": CANARY,
+            "draft": CANARY,
+            "suggested_query": CANARY,
+        },
+        observation_summary=CANARY,
+    )
+
+    assert event.node == "model_critic"
+    assert event.event_code == event_code
+    assert event.status == status
+    assert event.latency_ms == 321
+    serialized = json.dumps(event.to_dict(), ensure_ascii=False)
+    persisted = next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8")
+    assert CANARY not in serialized
+    assert CANARY not in persisted
+
+
+def test_model_critic_trace_rejects_unbounded_latency_and_arbitrary_code():
+    tracer = AgentTracer(persist=False)
+
+    event = tracer.record(
+        node="model_critic",
+        status=CANARY,
+        event_code=CANARY,
+        latency_ms=NUMERIC_CANARY,
+        thought=CANARY,
+        observation_summary=CANARY,
+    )
+
+    assert event.node == "model_critic"
+    assert event.status == "failed"
+    assert event.event_code is None
+    assert event.latency_ms is None
+    assert CANARY not in json.dumps(event.to_dict(), ensure_ascii=False)
+
+
 def test_log_event_sanitizes_prebuilt_event_metadata():
     tracer = AgentTracer(persist=False)
     event = AgentTraceEvent(

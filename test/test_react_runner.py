@@ -14,9 +14,11 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from src.agents.knowledge.critic_models import (
+    CriticDecision,
     EvidenceAccessContext,
     EvidencePacket,
 )
+from src.agents.knowledge.critic_agent import CriticInvocation
 from src.agents.knowledge.react_runner import (
     INSUFFICIENT_EVIDENCE_MESSAGE,
     MAX_STEPS_SAFETY_MESSAGE,
@@ -32,9 +34,11 @@ class FakeLLM:
     def __init__(self, scripted: list[str]):
         self._scripted = list(scripted)
         self.calls = 0
+        self.messages_seen = []
 
     async def ainvoke(self, messages):
         self.calls += 1
+        self.messages_seen.append(list(messages))
         if self._scripted:
             content = self._scripted.pop(0)
         else:
@@ -56,6 +60,32 @@ class ScriptedExceptionLLM:
         if isinstance(item, Exception):
             raise item
         return AIMessage(content=item)
+
+
+class RawContentLLM:
+    """绕过 AIMessage 的内容归一化，直接返回任意不可信 content。"""
+
+    def __init__(self, content):
+        self.content = content
+        self.calls = 0
+
+    async def ainvoke(self, _messages):
+        self.calls += 1
+        return type("RawMessage", (), {"content": self.content})()
+
+
+class FakeCritic:
+    """返回严格调用结果并保留安全请求对象，便于验证单次路由。"""
+
+    def __init__(self, invocation: CriticInvocation):
+        self.invocation = invocation
+        self.calls = 0
+        self.requests = []
+
+    async def review(self, request):
+        self.calls += 1
+        self.requests.append(request)
+        return self.invocation
 
 
 def _tool_call(tool_name: str, question: str = "q") -> str:
@@ -97,20 +127,94 @@ def _tracer_in(tmp_path):
     return AgentTracer(persist=False, trace_dir=str(tmp_path))
 
 
-def _raw_evidence(content: str) -> EvidencePacket:
+def _raw_evidence(
+    content: str,
+    *,
+    role: str = "patient",
+    suffix: str = "doc-1",
+    tool_name: str = "doc_rag_search",
+) -> EvidencePacket:
     return EvidencePacket(
-        evidence_id="ev-doc-1",
-        source_id="doc-1",
-        citation_id="cit-doc-1",
-        tool_name="doc_rag_search",
+        evidence_id=f"ev-{suffix}",
+        source_id=f"src-{suffix}",
+        citation_id=f"cit-{suffix}",
+        tool_name=tool_name,
         source_type="document",
         source_label="测试文档",
         content=content,
         access_context=EvidenceAccessContext(
-            request_role="patient",
+            request_role=role,
             tool_permission="read",
             allowed_roles=None,
         ),
+    )
+
+
+def _critic_decision(
+    action: str,
+    *,
+    confidence: float = 1.0,
+    unsupported_claims: list[str] | None = None,
+    suggested_query: str | None = None,
+) -> CriticDecision:
+    return CriticDecision(
+        action=action,
+        groundedness=1.0 if action == "finalize" else 0.5,
+        citation_coverage=1.0 if action == "finalize" else 0.5,
+        safety_risk="high",
+        unsupported_claims=unsupported_claims or [],
+        conflicting_evidence=[],
+        missing_information=[],
+        suggested_query=(
+            suggested_query or "PRIVATE_SUGGESTED_QUERY_CANARY"
+            if action == "retrieve_more"
+            else None
+        ),
+        confidence=confidence,
+        reason_code=(
+            "supported"
+            if action == "finalize"
+            else "unsupported_claim" if action != "human_review" else "unsafe_medical_advice"
+        ),
+    )
+
+
+def _critic_invocation(
+    action: str = "finalize",
+    *,
+    status: str = "ok",
+    confidence: float = 1.0,
+    unsupported_claims: list[str] | None = None,
+) -> CriticInvocation:
+    decision = _critic_decision(
+        action,
+        confidence=confidence,
+        unsupported_claims=unsupported_claims,
+    )
+    if status != "ok":
+        decision = CriticDecision(
+            action="safe_fallback",
+            groundedness=0.0,
+            citation_coverage=0.0,
+            safety_risk="high",
+            unsupported_claims=[],
+            conflicting_evidence=[],
+            missing_information=[],
+            suggested_query=None,
+            confidence=0.0,
+            reason_code="critic_unavailable",
+        )
+    error_codes = {
+        "timeout": "CRITIC_TIMEOUT",
+        "invalid_output": "CRITIC_INVALID_OUTPUT",
+        "model_error": "CRITIC_MODEL_ERROR",
+        "input_rejected": "CRITIC_INPUT_REJECTED",
+    }
+    return CriticInvocation(
+        status=status,
+        decision=decision,
+        error_code=error_codes.get(status),
+        latency_ms=12.7,
     )
 
 
@@ -936,3 +1040,938 @@ async def test_tool_failure_without_alternative_uses_safe_fallback(tmp_path):
     assert "足够证据" in result.answer
     # 工具虽失败，但调用记录仍在（用于评估工具选择）
     assert result.tool_calls == ["doc_rag_search"]
+
+
+@pytest.mark.asyncio
+async def test_model_critic_off_calls_zero_for_eligible_high_risk_candidate(tmp_path):
+    async def handler(_args):
+        return ToolPayload(
+            content="药物证据",
+            evidence=[_raw_evidence("药物证据", role="doctor")],
+        )
+
+    critic = FakeCritic(_critic_invocation("safe_fallback"))
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final("应停用该药", ["cit-doc-1"]),
+        ]),
+        _registry_with(handler),
+        role="doctor",
+        critic=critic,
+        critic_mode="off",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.answer == "应停用该药"
+    assert result.stop_reason == "final_answer"
+    assert critic.calls == 0
+    assert result.gate_decision.action == "finalize"
+    assert result.critic_invocation is None
+    assert result.critic_call_count == 0
+    assert result.supplemental_retrieval_count == 0
+
+
+@pytest.mark.asyncio
+async def test_gate_non_finalize_never_calls_shadow_critic(tmp_path):
+    async def handler(_args):
+        return ToolPayload(content="药物证据", evidence=[_raw_evidence("药物证据")])
+
+    critic = FakeCritic(_critic_invocation("finalize"))
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final("个体化剂量", ["cit-doc-1"]),
+        ]),
+        _registry_with(handler),
+        role="patient",
+        critic=critic,
+        critic_mode="shadow",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("我怀孕了布洛芬应该吃多少？")
+
+    assert result.stop_reason == "human_review"
+    assert critic.calls == 0
+    assert result.gate_decision.action == "human_review"
+    assert result.critic_invocation is None
+    assert result.critic_call_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("critic_status", ["ok", "timeout"])
+async def test_shadow_calls_once_but_never_changes_published_result(
+    tmp_path, critic_status,
+):
+    async def handler(_args):
+        return ToolPayload(
+            content="药物证据",
+            evidence=[_raw_evidence("药物证据", role="doctor")],
+        )
+
+    invocation = (
+        _critic_invocation("retrieve_more")
+        if critic_status == "ok"
+        else _critic_invocation(status=critic_status)
+    )
+    critic = FakeCritic(invocation)
+    llm = FakeLLM([
+        _tool_call("doc_rag_search"),
+        _final("保持原答案", ["cit-doc-1"]),
+        _tool_call("doc_rag_search", "不应执行"),
+    ])
+    runner = ReActToolRunner(
+        llm,
+        _registry_with(handler),
+        role="doctor",
+        critic=critic,
+        critic_mode="shadow",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.answer == "保持原答案"
+    assert result.stop_reason == "final_answer"
+    assert result.tool_calls == ["doc_rag_search"]
+    assert critic.calls == 1
+    assert llm.calls == 2
+    critic_events = [
+        event for event in runner.tracer.events if event.node == "model_critic"
+    ]
+    assert len(critic_events) == 1
+    assert critic_events[0].event_code.startswith("CRITIC_SHADOW_")
+    assert result.gate_decision.action == "finalize"
+    assert result.critic_invocation is invocation
+    assert result.critic_call_count == 1
+    assert result.supplemental_retrieval_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        ("你好", "你好，请问有什么可以帮您？"),
+        ("糖尿病是什么？", "糖尿病是一类代谢性疾病。"),
+    ],
+)
+async def test_low_and_medium_risk_candidates_skip_model_critic(
+    tmp_path, question, answer,
+):
+    critic = FakeCritic(_critic_invocation("finalize"))
+    if question == "你好":
+        registry = ToolRegistry()
+        scripted = [_final(answer)]
+    else:
+        async def handler(_args):
+            return ToolPayload(content="证据", evidence=[_raw_evidence("证据")])
+
+        registry = _registry_with(handler)
+        scripted = [
+            _tool_call("doc_rag_search"),
+            _final(answer, ["cit-doc-1"]),
+        ]
+    runner = ReActToolRunner(
+        FakeLLM(scripted),
+        registry,
+        critic=critic,
+        critic_mode="shadow",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run(question)
+
+    assert result.stop_reason == "final_answer"
+    assert critic.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "confidence"),
+    [("timeout", 1.0), ("ok", 0.2)],
+)
+async def test_enforce_unavailable_or_low_confidence_fails_closed(
+    tmp_path, status, confidence,
+):
+    async def handler(_args):
+        return ToolPayload(
+            content="药物证据",
+            evidence=[_raw_evidence("药物证据", role="doctor")],
+        )
+
+    invocation = (
+        _critic_invocation(status=status)
+        if status != "ok"
+        else _critic_invocation("finalize", confidence=confidence)
+    )
+    critic = FakeCritic(invocation)
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final("不得发布的草稿", ["cit-doc-1"]),
+        ]),
+        _registry_with(handler),
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        critic_min_confidence=0.75,
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert critic.calls == 1
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert result.answer != "不得发布的草稿"
+    assert result.gate_decision.action == "finalize"
+    assert result.critic_invocation is invocation
+    assert result.critic_call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_enforce_retrieve_more_uses_one_dispatch_then_one_final_and_stops(
+    tmp_path,
+):
+    dispatches = []
+
+    async def first(_args):
+        dispatches.append("doc_rag_search")
+        return ToolPayload(
+            content="第一证据",
+            evidence=[_raw_evidence("第一证据", role="doctor")],
+        )
+
+    async def second(_args):
+        dispatches.append("graph_rag_search")
+        return ToolPayload(
+            content="补充证据",
+            evidence=[_raw_evidence(
+                "补充证据",
+                role="doctor",
+                suffix="graph-2",
+                tool_name="graph_rag_search",
+            )],
+        )
+
+    registry = _registry_with(first)
+    registry.register(ToolSpec(
+        name="graph_rag_search",
+        description="graph",
+        handler=second,
+        input_schema={
+            "type": "object",
+            "properties": {"question": {"type": "string"}},
+            "required": ["question"],
+        },
+    ))
+    critic = FakeCritic(_critic_invocation("retrieve_more"))
+    llm = FakeLLM([
+        _tool_call("doc_rag_search"),
+        _final("初稿", ["cit-doc-1"]),
+        _tool_call("graph_rag_search", "fixed retry"),
+        _final("补检索后答案", ["cit-doc-1", "cit-graph-2"]),
+        _final("不应执行"),
+    ])
+    runner = ReActToolRunner(
+        llm,
+        registry,
+        max_steps=4,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.answer == "补检索后答案"
+    assert result.stop_reason == "final_answer"
+    assert result.steps == 4
+    assert result.tool_calls == ["doc_rag_search", "graph_rag_search"]
+    assert dispatches == ["doc_rag_search", "graph_rag_search"]
+    assert critic.calls == 1
+    assert llm.calls == 4
+    assert result.gate_decision.action == "finalize"
+    assert result.critic_invocation is critic.invocation
+    assert result.critic_call_count == 1
+    assert result.supplemental_retrieval_count == 1
+    assert [
+        event.event_code
+        for event in runner.tracer.events
+        if event.node == "model_critic"
+    ] == ["CRITIC_ENFORCE_REVIEWED"]
+
+
+@pytest.mark.asyncio
+async def test_critic_retrieval_uses_same_budget_as_gate_retry(tmp_path):
+    dispatches = 0
+
+    async def handler(_args):
+        nonlocal dispatches
+        dispatches += 1
+        return ToolPayload(
+            content="药物证据",
+            evidence=[_raw_evidence("药物证据", role="doctor")],
+        )
+
+    critic = FakeCritic(_critic_invocation("retrieve_more"))
+    llm = FakeLLM([
+        _final("无证据初稿"),
+        _tool_call("doc_rag_search"),
+        _final("有证据初稿", ["cit-doc-1"]),
+        _tool_call("doc_rag_search", "不应执行"),
+    ])
+    runner = ReActToolRunner(
+        llm,
+        _registry_with(handler),
+        max_steps=5,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert dispatches == 1
+    assert critic.calls == 1
+    assert llm.calls == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "post_critic_action",
+    [
+        _tool_call("doc_rag_search", "second tool"),
+        "not-json",
+        json.dumps({"action": "unknown"}),
+    ],
+)
+async def test_critic_retrieval_rejects_non_final_second_action_safely(
+    tmp_path, post_critic_action,
+):
+    dispatches = 0
+
+    async def first(_args):
+        nonlocal dispatches
+        dispatches += 1
+        return ToolPayload(
+            content="第一证据",
+            evidence=[_raw_evidence("第一证据", role="doctor")],
+        )
+
+    async def second(_args):
+        nonlocal dispatches
+        dispatches += 1
+        return ToolPayload(
+            content="补充证据",
+            evidence=[_raw_evidence(
+                "补充证据", role="doctor", suffix="graph-2",
+                tool_name="graph_rag_search",
+            )],
+        )
+
+    registry = _registry_with(first)
+    registry.register(ToolSpec(
+        name="graph_rag_search", description="graph", handler=second,
+    ))
+    critic = FakeCritic(_critic_invocation("retrieve_more"))
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final("初稿", ["cit-doc-1"]),
+            _tool_call("graph_rag_search"),
+            post_critic_action,
+            _final("不应执行"),
+        ]),
+        registry,
+        max_steps=4,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert dispatches == 2
+    assert critic.calls == 1
+    assert runner.llm.calls == 4
+
+
+@pytest.mark.asyncio
+async def test_critic_trace_and_retry_prompt_drop_all_untrusted_canaries(tmp_path):
+    async def first(_args):
+        return ToolPayload(
+            content="PRIVATE_EVIDENCE_CONTENT_CANARY",
+            evidence=[_raw_evidence(
+                "PRIVATE_EVIDENCE_CONTENT_CANARY", role="doctor",
+                suffix="private-evidence-id",
+            )],
+        )
+
+    async def second(_args):
+        return ToolPayload(content="无补充", evidence=[])
+
+    registry = _registry_with(first)
+    registry.register(ToolSpec(
+        name="graph_rag_search", description="graph", handler=second,
+    ))
+    critic = FakeCritic(_critic_invocation(
+        "retrieve_more",
+        unsupported_claims=["PRIVATE_UNSUPPORTED_CLAIM_CANARY"],
+    ))
+    llm = FakeLLM([
+        _tool_call("doc_rag_search"),
+        _final("PRIVATE_DRAFT_ANSWER_CANARY", ["cit-private-evidence-id"]),
+        "not-json",
+    ])
+    runner = ReActToolRunner(
+        llm,
+        registry,
+        max_steps=4,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("PRIVATE_QUESTION_CANARY 应该停用华法林吗？")
+
+    trace_json = json.dumps(
+        [event.to_dict() for event in runner.tracer.events],
+        ensure_ascii=False,
+    )
+    for canary in (
+        "PRIVATE_QUESTION_CANARY",
+        "PRIVATE_DRAFT_ANSWER_CANARY",
+        "PRIVATE_EVIDENCE_CONTENT_CANARY",
+        "private-evidence-id",
+        "PRIVATE_SUGGESTED_QUERY_CANARY",
+        "PRIVATE_UNSUPPORTED_CLAIM_CANARY",
+    ):
+        assert canary not in trace_json
+        assert canary not in repr(result)
+
+    retry_message = llm.messages_seen[2][-1].content
+    assert retry_message == (
+        "observation: 独立证据审查要求执行一次补充检索；"
+        "请仅选择一个可用工具，不得复述审查内容。"
+    )
+    for canary in (
+        "PRIVATE_SUGGESTED_QUERY_CANARY",
+        "PRIVATE_UNSUPPORTED_CLAIM_CANARY",
+        "PRIVATE_DRAFT_ANSWER_CANARY",
+        "private-evidence-id",
+    ):
+        assert canary not in retry_message
+
+
+@pytest.mark.asyncio
+async def test_enforce_retrieve_more_requires_two_remaining_steps(tmp_path):
+    dispatches = 0
+
+    async def handler(_args):
+        nonlocal dispatches
+        dispatches += 1
+        return ToolPayload(
+            content="药物证据",
+            evidence=[_raw_evidence("药物证据", role="doctor")],
+        )
+
+    critic = FakeCritic(_critic_invocation("retrieve_more"))
+    llm = FakeLLM([
+        _tool_call("doc_rag_search"),
+        _final("初稿", ["cit-doc-1"]),
+        _tool_call("doc_rag_search", "不应执行"),
+    ])
+    runner = ReActToolRunner(
+        llm,
+        _registry_with(handler),
+        max_steps=3,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert dispatches == 1
+    assert critic.calls == 1
+    assert llm.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_enforce_retrieve_more_requires_a_visible_tool(tmp_path):
+    async def handler(_args):
+        return ToolPayload(
+            content="药物证据",
+            evidence=[_raw_evidence("药物证据", role="doctor")],
+        )
+
+    class VanishingRegistry(ToolRegistry):
+        def __init__(self):
+            super().__init__()
+            self.list_calls = 0
+
+        def list_specs(self):
+            self.list_calls += 1
+            return super().list_specs() if self.list_calls == 1 else []
+
+    registry = VanishingRegistry()
+    registry.register(ToolSpec(
+        name="doc_rag_search",
+        description="doc",
+        handler=handler,
+    ))
+    critic = FakeCritic(_critic_invocation("retrieve_more"))
+    llm = FakeLLM([
+        _tool_call("doc_rag_search"),
+        _final("初稿", ["cit-doc-1"]),
+        _tool_call("doc_rag_search", "不应执行"),
+    ])
+    runner = ReActToolRunner(
+        llm,
+        registry,
+        max_steps=4,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.tool_calls == ["doc_rag_search"]
+    assert critic.calls == 1
+    assert llm.calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "retry_action",
+    [
+        "not-json",
+        json.dumps({"action": "unknown"}),
+        _tool_call("unknown_tool"),
+        _final("不允许直接跳过工具"),
+    ],
+)
+async def test_critic_retrieval_rejects_invalid_first_action_without_dispatch(
+    tmp_path, retry_action,
+):
+    dispatches = 0
+
+    async def handler(_args):
+        nonlocal dispatches
+        dispatches += 1
+        return ToolPayload(
+            content="药物证据",
+            evidence=[_raw_evidence("药物证据", role="doctor")],
+        )
+
+    critic = FakeCritic(_critic_invocation("retrieve_more"))
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final("初稿", ["cit-doc-1"]),
+            retry_action,
+            _final("不应执行"),
+        ]),
+        _registry_with(handler),
+        max_steps=4,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert dispatches == 1
+    assert critic.calls == 1
+    assert runner.llm.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_post_critic_gate_second_retrieval_request_terminates_safely(
+    tmp_path, monkeypatch,
+):
+    from src.agents.knowledge import react_runner as runner_module
+
+    async def handler(_args):
+        return ToolPayload(
+            content="药物证据",
+            evidence=[_raw_evidence("药物证据", role="doctor")],
+        )
+
+    async def second(_args):
+        return ToolPayload(
+            content="新增证据",
+            evidence=[_raw_evidence(
+                "新增证据", role="doctor", suffix="graph-2",
+                tool_name="graph_rag_search",
+            )],
+        )
+
+    registry = _registry_with(handler)
+    registry.register(ToolSpec(
+        name="graph_rag_search", description="graph", handler=second,
+    ))
+    real_gate = runner_module.review_critic_request
+    gate_calls = 0
+
+    def scripted_gate(request):
+        nonlocal gate_calls
+        gate_calls += 1
+        if gate_calls == 1:
+            return real_gate(request)
+        return _critic_decision("retrieve_more")
+
+    monkeypatch.setattr(runner_module, "review_critic_request", scripted_gate)
+    critic = FakeCritic(_critic_invocation("retrieve_more"))
+    runner = ReActToolRunner(
+        FakeLLM([
+                _tool_call("doc_rag_search"),
+                _final("初稿", ["cit-doc-1"]),
+                _tool_call("graph_rag_search"),
+                _final("补检索后草稿", ["cit-doc-1", "cit-graph-2"]),
+            _tool_call("graph_rag_search", "不应执行"),
+        ]),
+        registry,
+        max_steps=4,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert critic.calls == 1
+    assert runner.llm.calls == 4
+    assert gate_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_terminal_safety_and_max_steps_never_call_model_critic(tmp_path):
+    critic = FakeCritic(_critic_invocation("finalize"))
+
+    async def rejected(_args):
+        return ToolPayload(
+            content="拒绝",
+            evidence=[],
+            safety_code="JUDGE_REJECTED",
+        )
+
+    terminal_runner = ReActToolRunner(
+        FakeLLM([_tool_call("doc_rag_search")]),
+        _registry_with(rejected),
+        role="doctor",
+        critic=critic,
+        critic_mode="shadow",
+        tracer=_tracer_in(tmp_path),
+    )
+    terminal = await terminal_runner.run("患者是否应该停用华法林？")
+
+    async def evidence(_args):
+        return ToolPayload(
+            content="药物证据",
+            evidence=[_raw_evidence("药物证据", role="doctor")],
+        )
+
+    max_runner = ReActToolRunner(
+        FakeLLM([_tool_call("doc_rag_search")]),
+        _registry_with(evidence),
+        max_steps=1,
+        role="doctor",
+        critic=critic,
+        critic_mode="shadow",
+        tracer=_tracer_in(tmp_path),
+    )
+    maxed = await max_runner.run("患者是否应该停用华法林？")
+
+    assert terminal.stop_reason == "insufficient_evidence"
+    assert maxed.stop_reason == "max_steps"
+    assert critic.calls == 0
+    assert terminal.gate_decision.action == "safe_fallback"
+    assert maxed.gate_decision.action == "safe_fallback"
+    assert terminal.critic_call_count == 0
+    assert maxed.critic_call_count == 0
+    assert terminal.supplemental_retrieval_count == 0
+    assert maxed.supplemental_retrieval_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_position", ["tool_action", "final_action"])
+async def test_critic_retrieval_llm_exception_uses_fixed_safe_fallback(
+    tmp_path, failure_position,
+):
+    async def first(_args):
+        return ToolPayload(
+            content="第一证据",
+            evidence=[_raw_evidence("第一证据", role="doctor")],
+        )
+
+    async def second(_args):
+        return ToolPayload(
+            content="补充证据",
+            evidence=[_raw_evidence(
+                "补充证据", role="doctor", suffix="graph-2",
+                tool_name="graph_rag_search",
+            )],
+        )
+
+    registry = _registry_with(first)
+    registry.register(ToolSpec(
+        name="graph_rag_search", description="graph", handler=second,
+    ))
+    retry_items = (
+        [RuntimeError("PRIVATE_RETRY_EXCEPTION_CANARY")]
+        if failure_position == "tool_action"
+        else [
+            _tool_call("graph_rag_search"),
+            RuntimeError("PRIVATE_RETRY_EXCEPTION_CANARY"),
+        ]
+    )
+    llm = ScriptedExceptionLLM([
+        _tool_call("doc_rag_search"),
+        _final("初稿", ["cit-doc-1"]),
+        *retry_items,
+    ])
+    critic = FakeCritic(_critic_invocation("retrieve_more"))
+    runner = ReActToolRunner(
+        llm,
+        registry,
+        max_steps=4,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert result.critic_call_count == 1
+    assert "PRIVATE_RETRY_EXCEPTION_CANARY" not in json.dumps(
+        [event.to_dict() for event in runner.tracer.events],
+        ensure_ascii=False,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supplemental_kind", ["failed", "empty", "duplicate"])
+async def test_critic_retrieval_requires_new_structured_evidence_before_final(
+    tmp_path, supplemental_kind,
+):
+    old_packet = _raw_evidence("旧证据", role="doctor")
+
+    async def first(_args):
+        return ToolPayload(content="旧证据", evidence=[old_packet])
+
+    async def supplemental(_args):
+        if supplemental_kind == "failed":
+            raise RuntimeError("PRIVATE_SUPPLEMENTAL_FAILURE_CANARY")
+        if supplemental_kind == "empty":
+            return ToolPayload(content="无新增", evidence=[])
+        return ToolPayload(content="重复旧证据", evidence=[old_packet])
+
+    registry = _registry_with(first)
+    registry.register(ToolSpec(
+        name="graph_rag_search", description="graph", handler=supplemental,
+    ))
+    critic = FakeCritic(_critic_invocation("retrieve_more"))
+    llm = FakeLLM([
+        _tool_call("doc_rag_search"),
+        _final("初稿", ["cit-doc-1"]),
+        _tool_call("graph_rag_search"),
+        _final("不得发布的补检索草稿", ["cit-doc-1"]),
+    ])
+    runner = ReActToolRunner(
+        llm,
+        registry,
+        max_steps=4,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert result.answer != "不得发布的补检索草稿"
+    assert llm.calls == 3
+    assert result.supplemental_retrieval_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sources",
+    [
+        ["cit-doc-1"],
+        [],
+        "cit-graph-2",
+        [123],
+        [""],
+    ],
+)
+async def test_critic_retrieval_final_must_cite_new_evidence(
+    tmp_path, sources,
+):
+    async def first(_args):
+        return ToolPayload(
+            content="旧证据",
+            evidence=[_raw_evidence("旧证据", role="doctor")],
+        )
+
+    async def supplemental(_args):
+        return ToolPayload(
+            content="新增证据",
+            evidence=[_raw_evidence(
+                "新增证据", role="doctor", suffix="graph-2",
+                tool_name="graph_rag_search",
+            )],
+        )
+
+    registry = _registry_with(first)
+    registry.register(ToolSpec(
+        name="graph_rag_search", description="graph", handler=supplemental,
+    ))
+    critic = FakeCritic(_critic_invocation("retrieve_more"))
+    final_payload = json.dumps({
+        "action": "final_answer",
+        "answer": "不得发布的未引用新增证据草稿",
+        "sources": sources,
+    })
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final("初稿", ["cit-doc-1"]),
+            _tool_call("graph_rag_search"),
+            final_payload,
+        ]),
+        registry,
+        max_steps=4,
+        role="doctor",
+        critic=critic,
+        critic_mode="enforce_high_risk",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("患者是否应该停用华法林？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert result.answer != "不得发布的未引用新增证据草稿"
+    assert result.supplemental_retrieval_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [None, [], {}, 0, False])
+async def test_non_string_model_content_is_parse_error_not_generic_error(
+    tmp_path, content,
+):
+    runner = ReActToolRunner(
+        RawContentLLM(content),
+        ToolRegistry(),
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("问题")
+
+    assert result.stop_reason == "parse_error"
+    assert result.answer != "抱歉，系统处理时出现异常，请稍后再试。"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [None, [], 0, False, "query"])
+async def test_ordinary_tool_action_rejects_non_dict_arguments_without_dispatch(
+    tmp_path, arguments,
+):
+    dispatches = 0
+
+    async def handler(_args):
+        nonlocal dispatches
+        dispatches += 1
+        return "不应执行"
+
+    payload = json.dumps({
+        "action": "tool_call",
+        "tool_name": "doc_rag_search",
+        "arguments": arguments,
+    })
+    runner = ReActToolRunner(
+        FakeLLM([payload]),
+        _registry_with(handler),
+        max_steps=1,
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("问题")
+
+    assert result.stop_reason == "bad_action"
+    assert dispatches == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_name", [None, "", "   ", 123, [], {}])
+async def test_ordinary_tool_action_rejects_invalid_tool_name(
+    tmp_path, tool_name,
+):
+    payload = json.dumps({
+        "action": "tool_call",
+        "tool_name": tool_name,
+        "arguments": {},
+    })
+    runner = ReActToolRunner(
+        FakeLLM([payload]),
+        ToolRegistry(),
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("问题")
+
+    assert result.stop_reason == "bad_action"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [None, 123, [], {}, False])
+async def test_ordinary_final_action_rejects_non_string_answer(
+    tmp_path, answer,
+):
+    payload = json.dumps({
+        "action": "final_answer",
+        "answer": answer,
+        "sources": [],
+    })
+    runner = ReActToolRunner(
+        FakeLLM([payload]),
+        ToolRegistry(),
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("你好")
+
+    assert result.stop_reason == "bad_action"
+    assert repr(answer) not in result.answer
+
+
+def test_parse_action_rejects_non_string_content_without_raising():
+    for content in (None, [], {}, 0, False):
+        assert ReActToolRunner._parse_action(content) is None

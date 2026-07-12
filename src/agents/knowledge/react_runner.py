@@ -22,13 +22,20 @@ from loguru import logger
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from src.agents.knowledge.critic_agent import CriticInvocation
 from src.agents.knowledge.critic_models import (
     CriticDecision,
     CriticRequest,
     EvidencePacket,
     ToolAttempt,
 )
-from src.agents.knowledge.critic_policy import classify_risk, review_critic_request
+from src.agents.knowledge.critic_policy import (
+    CriticMode,
+    apply_model_critic,
+    classify_risk,
+    review_critic_request,
+    should_call_model_critic,
+)
 from src.agents.knowledge.react_prompts import REACT_SYSTEM_PROMPT, build_tools_desc
 from src.agents.knowledge.safety import (
     HUMAN_REVIEW_MESSAGE,
@@ -48,6 +55,11 @@ from src.infra.agent_trace import AgentTracer
 # 默认步数上限：4 步足够覆盖"换一次工具 + 融合"的场景，避免无限循环
 DEFAULT_MAX_STEPS = 4
 _INVALID_CITATION_SENTINEL = "INVALID_CITATION_INPUT"
+_CRITIC_RETRIEVAL_PROMPT = (
+    "observation: 独立证据审查要求执行一次补充检索；"
+    "请仅选择一个可用工具，不得复述审查内容。"
+)
+_INVALID_ACTION = object()
 
 
 @dataclass
@@ -62,6 +74,10 @@ class ReActResult:
     evidence: list[EvidencePacket] | None = field(default=None, repr=False)
     tool_attempts: tuple[ToolAttempt, ...] = field(default_factory=tuple)
     gate_action: str | None = None
+    gate_decision: CriticDecision | None = field(default=None, repr=False)
+    critic_invocation: CriticInvocation | None = field(default=None, repr=False)
+    critic_call_count: int = 0
+    supplemental_retrieval_count: int = 0
 
 
 @dataclass
@@ -77,6 +93,11 @@ class _RunState:
     legacy_unknown_seen: bool = False
     tool_attempts: list[ToolAttempt] = field(default_factory=list)
     retrieval_retry_used: bool = False
+    critic_review_used: bool = False
+    gate_decision: CriticDecision | None = None
+    critic_invocation: CriticInvocation | None = None
+    critic_call_count: int = 0
+    supplemental_retrieval_count: int = 0
 
 
 class ReActToolRunner:
@@ -89,12 +110,22 @@ class ReActToolRunner:
         max_steps: int = DEFAULT_MAX_STEPS,
         tracer: AgentTracer | None = None,
         role: str = "patient",
+        critic: Any | None = None,
+        critic_mode: CriticMode = "off",
+        critic_min_confidence: float = 0.75,
     ):
+        if critic_mode not in {"off", "shadow", "enforce_high_risk"}:
+            raise ValueError("unsupported critic mode")
+        if not 0.0 <= critic_min_confidence <= 1.0:
+            raise ValueError("critic_min_confidence must be in [0, 1]")
         self.llm = llm
         self.registry = registry
         self.max_steps = max_steps
         self.tracer = tracer or AgentTracer()
         self.role = role.strip() or "patient"
+        self.critic = critic
+        self.critic_mode = critic_mode
+        self.critic_min_confidence = critic_min_confidence
 
     async def run(self, question: str) -> ReActResult:
         """执行 ReAct 循环的公开入口：包一层顶层异常兜底。
@@ -124,6 +155,7 @@ class ReActToolRunner:
                     legacy_unknown_seen=state.legacy_unknown_seen,
                 ),
                 tool_attempts=state.tool_attempts,
+                run_state=state,
             )
 
     async def _run_inner(self, question: str, state: _RunState) -> ReActResult:
@@ -160,17 +192,36 @@ class ReActToolRunner:
                         legacy_unknown_seen=state.legacy_unknown_seen,
                     ),
                     tool_attempts=state.tool_attempts,
+                    run_state=state,
+                )
+            if action is _INVALID_ACTION:
+                self.tracer.record(
+                    node="decide",
+                    status="failed",
+                    event_code="DECISION_UNKNOWN_ACTION",
+                )
+                return self._finish(
+                    "抱歉，我暂时无法处理这个问题。",
+                    step,
+                    "bad_action",
+                    state.tool_calls,
+                    evidence=self._evidence_snapshot(
+                        state.packets,
+                        legacy_unknown_seen=state.legacy_unknown_seen,
+                    ),
+                    tool_attempts=state.tool_attempts,
+                    run_state=state,
                 )
 
-            act_type = action.get("action")
+            act_type = action["action"]
             # 最终回答
             if act_type == "final_answer":
-                answer = str(action.get("answer") or "").strip() or "未能生成有效回答。"
+                answer = action["answer"].strip() or "未能生成有效回答。"
                 evidence = self._evidence_snapshot(
                     state.packets,
                     legacy_unknown_seen=state.legacy_unknown_seen,
                 )
-                decision = self._review_candidate(
+                request = self._build_critic_request(
                     question=question,
                     draft_answer=answer,
                     citation_ids=action.get("sources"),
@@ -180,6 +231,8 @@ class ReActToolRunner:
                     retrieval_retry_used=state.retrieval_retry_used,
                     termination_origin="direct_final",
                 )
+                decision = review_critic_request(request)
+                state.gate_decision = decision
                 self._record_gate(decision)
                 if decision.action == "retrieve_more":
                     state.retrieval_retry_used = True
@@ -196,6 +249,7 @@ class ReActToolRunner:
                         evidence=evidence,
                         tool_attempts=state.tool_attempts,
                         gate_action=decision.action,
+                        run_state=state,
                     )
                 if decision.action == "human_review":
                     return self._finish(
@@ -206,6 +260,41 @@ class ReActToolRunner:
                         evidence=evidence,
                         tool_attempts=state.tool_attempts,
                         gate_action=decision.action,
+                        run_state=state,
+                    )
+                decision = await self._apply_model_critic(
+                    request=request,
+                    gate_decision=decision,
+                    state=state,
+                )
+                if decision.action == "retrieve_more":
+                    return await self._run_critic_retrieval(
+                        question=question,
+                        messages=messages,
+                        state=state,
+                        request=request,
+                    )
+                if decision.action == "safe_fallback":
+                    return self._finish(
+                        self._fallback_message(decision),
+                        step,
+                        "insufficient_evidence",
+                        state.tool_calls,
+                        evidence=evidence,
+                        tool_attempts=state.tool_attempts,
+                        gate_action=decision.action,
+                        run_state=state,
+                    )
+                if decision.action == "human_review":
+                    return self._finish(
+                        self._human_review_message(decision),
+                        step,
+                        "human_review",
+                        state.tool_calls,
+                        evidence=evidence,
+                        tool_attempts=state.tool_attempts,
+                        gate_action=decision.action,
+                        run_state=state,
                     )
                 self.tracer.record(
                     node="final_answer",
@@ -220,12 +309,13 @@ class ReActToolRunner:
                     evidence=evidence,
                     tool_attempts=state.tool_attempts,
                     gate_action=decision.action,
+                    run_state=state,
                 )
 
             # 工具调用
             if act_type == "tool_call":
-                tool_name = action.get("tool_name", "")
-                arguments = action.get("arguments") or {}
+                tool_name = action["tool_name"]
+                arguments = action["arguments"]
 
                 # 未注册工具：拒绝，回填 observation 让模型换工具
                 spec = self.registry.get(tool_name)
@@ -259,26 +349,7 @@ class ReActToolRunner:
 
                 # 执行（走 Registry：超时/重试/降级/异常隔离）
                 result = await self.registry.dispatch(tool_name, arguments)
-                state.tool_attempts.extend(result.attempt_chain)
-                if result.ok and result.evidence is None:
-                    state.legacy_unknown_seen = True
-                elif result.ok and result.evidence:
-                    for packet in result.evidence:
-                        existing = (
-                            state.packets_by_evidence_id.get(packet.evidence_id)
-                            or state.packets_by_citation_id.get(packet.citation_id)
-                        )
-                        if existing is not None:
-                            if not self._same_packet_substance(packet, existing):
-                                state.tool_attempts[-1] = state.tool_attempts[-1].model_copy(
-                                    update={
-                                        "safety_code": EVIDENCE_ID_CONFLICT,
-                                    },
-                                )
-                            continue
-                        state.packets_by_evidence_id[packet.evidence_id] = packet
-                        state.packets_by_citation_id[packet.citation_id] = packet
-                        state.packets.append(packet)
+                self._collect_tool_result(state, result)
                 self.tracer.record(
                     node="tool_call",
                     tool_name=tool_name,
@@ -304,6 +375,7 @@ class ReActToolRunner:
                         retrieval_retry_used=state.retrieval_retry_used,
                         termination_origin="direct_final",
                     )
+                    state.gate_decision = decision
                     self._record_gate(decision)
                     if decision.action == "human_review":
                         return self._finish(
@@ -314,6 +386,7 @@ class ReActToolRunner:
                             evidence=evidence,
                             tool_attempts=state.tool_attempts,
                             gate_action=decision.action,
+                            run_state=state,
                         )
                     return self._finish(
                         self._fallback_message(decision),
@@ -323,6 +396,7 @@ class ReActToolRunner:
                         evidence=evidence,
                         tool_attempts=state.tool_attempts,
                         gate_action=decision.action,
+                        run_state=state,
                     )
                 observation = self._observation(result)
                 messages.append(HumanMessage(content=f"observation: {observation}"))
@@ -344,6 +418,7 @@ class ReActToolRunner:
                     legacy_unknown_seen=state.legacy_unknown_seen,
                 ),
                 tool_attempts=state.tool_attempts,
+                run_state=state,
             )
 
         # 步数耗尽仍未 final_answer：禁止再次调用模型生成无门禁的确定性总结。
@@ -366,6 +441,7 @@ class ReActToolRunner:
             retrieval_retry_used=state.retrieval_retry_used,
             termination_origin="max_steps",
         )
+        state.gate_decision = decision
         self._record_gate(decision)
         return self._finish(
             MAX_STEPS_SAFETY_MESSAGE,
@@ -375,6 +451,7 @@ class ReActToolRunner:
             evidence=evidence,
             tool_attempts=state.tool_attempts,
             gate_action=decision.action,
+            run_state=state,
         )
 
     def review_force_summary_candidate(
@@ -412,8 +489,32 @@ class ReActToolRunner:
         retrieval_retry_used: bool,
         termination_origin: str,
     ) -> CriticDecision:
+        request = self._build_critic_request(
+            question=question,
+            draft_answer=draft_answer,
+            citation_ids=citation_ids,
+            evidence=evidence,
+            tool_attempts=tool_attempts,
+            steps_remaining=steps_remaining,
+            retrieval_retry_used=retrieval_retry_used,
+            termination_origin=termination_origin,
+        )
+        return review_critic_request(request)
+
+    def _build_critic_request(
+        self,
+        *,
+        question: str,
+        draft_answer: str,
+        citation_ids: object,
+        evidence: list[EvidencePacket] | None,
+        tool_attempts: list[ToolAttempt],
+        steps_remaining: int,
+        retrieval_retry_used: bool,
+        termination_origin: str,
+    ) -> CriticRequest:
         normalized_citations = self._normalize_citations(citation_ids)
-        request = CriticRequest(
+        return CriticRequest(
             question=question.strip() or "UNSPECIFIED_MEDICAL_REQUEST",
             role=self.role,
             risk=classify_risk(question),
@@ -426,7 +527,248 @@ class ReActToolRunner:
             retrieval_retry_used=retrieval_retry_used,
             termination_origin=termination_origin,
         )
-        return review_critic_request(request)
+
+    async def _apply_model_critic(
+        self,
+        *,
+        request: CriticRequest,
+        gate_decision: CriticDecision,
+        state: _RunState,
+    ) -> CriticDecision:
+        if not should_call_model_critic(
+            self.critic_mode,
+            gate_decision,
+            already_called=state.critic_review_used,
+        ):
+            return gate_decision
+
+        state.critic_review_used = True
+        if self.critic is None:
+            status = "model_error"
+            critic_decision = None
+            latency_ms = 0
+        else:
+            try:
+                state.critic_call_count += 1
+                invocation = await self.critic.review(request)
+                if not isinstance(invocation, CriticInvocation):
+                    raise TypeError("critic must return CriticInvocation")
+                state.critic_invocation = invocation
+                status = invocation.status
+                critic_decision = invocation.decision
+                latency_ms = int(invocation.latency_ms)
+            except Exception:  # noqa: BLE001 - injected critic is also untrusted
+                status = "model_error"
+                critic_decision = None
+                latency_ms = 0
+
+        self._record_model_critic(status=status, latency_ms=latency_ms)
+        return apply_model_critic(
+            self.critic_mode,
+            gate_decision,
+            critic_decision,
+            critic_status=status,
+            min_confidence=self.critic_min_confidence,
+        )
+
+    async def _run_critic_retrieval(
+        self,
+        *,
+        question: str,
+        messages: list,
+        state: _RunState,
+        request: CriticRequest,
+    ) -> ReActResult:
+        """执行 Critic enforce 专用的一次工具调用和一次最终候选。"""
+        if (
+            state.retrieval_retry_used
+            or request.retrieval_retry_used
+            or request.steps_remaining < 2
+            or not request.available_tools
+        ):
+            return self._critic_retrieval_fallback(state)
+
+        state.retrieval_retry_used = True
+        messages.append(HumanMessage(content=_CRITIC_RETRIEVAL_PROMPT))
+
+        state.step += 1
+        try:
+            tool_action = await self._decide(messages)
+        except Exception:  # noqa: BLE001 - dedicated retry fails closed
+            return self._critic_retrieval_fallback(state)
+        if not isinstance(tool_action, dict) or tool_action["action"] != "tool_call":
+            return self._critic_retrieval_fallback(state)
+
+        tool_name = tool_action["tool_name"]
+        arguments = tool_action["arguments"]
+        spec = self.registry.get(tool_name)
+        if spec is None or not spec.visible_to(self.role):
+            return self._critic_retrieval_fallback(state)
+
+        args_key = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
+        if (tool_name, args_key) in state.seen_calls:
+            return self._critic_retrieval_fallback(state)
+        state.seen_calls.add((tool_name, args_key))
+        state.tool_calls.append(tool_name)
+
+        prior_evidence_ids = set(state.packets_by_evidence_id)
+        prior_citation_ids = set(state.packets_by_citation_id)
+        state.supplemental_retrieval_count += 1
+        result = await self.registry.dispatch(tool_name, arguments)
+        self._collect_tool_result(state, result)
+        self.tracer.record(
+            node="tool_call",
+            tool_name=tool_name,
+            result=result,
+            event_code=(
+                "TOOL_EVIDENCE"
+                if result.has_evidence
+                else "TOOL_EMPTY" if result.ok else "TOOL_FAILED"
+            ),
+        )
+        if result.safety_code in TERMINAL_SAFETY_CODES:
+            return self._critic_retrieval_fallback(state)
+        new_packets = [
+            packet
+            for packet in state.packets
+            if (
+                packet.evidence_id not in prior_evidence_ids
+                and packet.citation_id not in prior_citation_ids
+            )
+        ]
+        if not result.ok or not result.evidence or not new_packets:
+            return self._critic_retrieval_fallback(state)
+        new_citation_ids = {packet.citation_id for packet in new_packets}
+
+        messages.append(HumanMessage(content=f"observation: {self._observation(result)}"))
+        state.step += 1
+        try:
+            final_action = await self._decide(messages)
+        except Exception:  # noqa: BLE001 - dedicated retry fails closed
+            return self._critic_retrieval_fallback(state)
+        if not isinstance(final_action, dict) or final_action["action"] != "final_answer":
+            return self._critic_retrieval_fallback(state)
+
+        sources = final_action.get("sources")
+        if (
+            not isinstance(sources, list)
+            or any(not isinstance(item, str) or not item.strip() for item in sources)
+        ):
+            return self._critic_retrieval_fallback(state)
+        normalized_sources = [item.strip() for item in sources]
+        if not new_citation_ids.intersection(normalized_sources):
+            return self._critic_retrieval_fallback(state)
+
+        answer = final_action["answer"].strip() or "未能生成有效回答。"
+        evidence = self._evidence_snapshot(
+            state.packets,
+            legacy_unknown_seen=state.legacy_unknown_seen,
+        )
+        post_request = self._build_critic_request(
+            question=question,
+            draft_answer=answer,
+            citation_ids=normalized_sources,
+            evidence=evidence,
+            tool_attempts=state.tool_attempts,
+            steps_remaining=max(0, self.max_steps - state.step),
+            retrieval_retry_used=True,
+            termination_origin="direct_final",
+        )
+        decision = review_critic_request(post_request)
+        state.gate_decision = decision
+        self._record_gate(decision)
+        if decision.action == "finalize":
+            self.tracer.record(
+                node="final_answer",
+                status="ok",
+                event_code="FINAL_ANSWER",
+            )
+            return self._finish(
+                answer,
+                state.step,
+                "final_answer",
+                state.tool_calls,
+                evidence=evidence,
+                tool_attempts=state.tool_attempts,
+                gate_action=decision.action,
+                run_state=state,
+            )
+        if decision.action == "human_review":
+            return self._finish(
+                self._human_review_message(decision),
+                state.step,
+                "human_review",
+                state.tool_calls,
+                evidence=evidence,
+                tool_attempts=state.tool_attempts,
+                gate_action=decision.action,
+                run_state=state,
+            )
+        return self._critic_retrieval_fallback(
+            state,
+            evidence=evidence,
+            gate_action=decision.action,
+        )
+
+    def _critic_retrieval_fallback(
+        self,
+        state: _RunState,
+        *,
+        evidence: list[EvidencePacket] | None = None,
+        gate_action: str = "safe_fallback",
+    ) -> ReActResult:
+        if evidence is None:
+            evidence = self._evidence_snapshot(
+                state.packets,
+                legacy_unknown_seen=state.legacy_unknown_seen,
+            )
+        return self._finish(
+            INSUFFICIENT_EVIDENCE_MESSAGE,
+            state.step,
+            "insufficient_evidence",
+            state.tool_calls,
+            evidence=evidence,
+            tool_attempts=state.tool_attempts,
+            gate_action=gate_action,
+            run_state=state,
+        )
+
+    def _record_model_critic(self, *, status: str, latency_ms: int) -> None:
+        trace_status = {
+            "ok": "ok",
+            "timeout": "timeout",
+            "invalid_output": "failed",
+            "model_error": "failed",
+            "input_rejected": "rejected",
+        }.get(status, "failed")
+        outcome = "REVIEWED" if status == "ok" else "UNAVAILABLE"
+        mode = "SHADOW" if self.critic_mode == "shadow" else "ENFORCE"
+        self.tracer.record(
+            node="model_critic",
+            status=trace_status,
+            event_code=f"CRITIC_{mode}_{outcome}",
+            latency_ms=latency_ms,
+        )
+
+    def _collect_tool_result(self, state: _RunState, result: Any) -> None:
+        state.tool_attempts.extend(result.attempt_chain)
+        if result.ok and result.evidence is None:
+            state.legacy_unknown_seen = True
+        elif result.ok and result.evidence:
+            for packet in result.evidence:
+                existing = (
+                    state.packets_by_evidence_id.get(packet.evidence_id)
+                    or state.packets_by_citation_id.get(packet.citation_id)
+                )
+                if existing is not None:
+                    if not self._same_packet_substance(packet, existing):
+                        state.tool_attempts[-1] = state.tool_attempts[-1].model_copy(
+                            update={"safety_code": EVIDENCE_ID_CONFLICT},
+                        )
+                    continue
+                state.packets_by_evidence_id[packet.evidence_id] = packet
+                state.packets_by_citation_id[packet.citation_id] = packet
+                state.packets.append(packet)
 
     @staticmethod
     def _normalize_citations(value: object) -> list[str]:
@@ -516,8 +858,8 @@ class ReActToolRunner:
             return ROLE_ACCESS_DENIED_MESSAGE
         return HUMAN_REVIEW_MESSAGE
 
-    async def _decide(self, messages: list) -> dict | None:
-        """调用 LLM 生成下一步 action，解析为 dict；解析失败返回 None。"""
+    async def _decide(self, messages: list) -> dict | object | None:
+        """调用 LLM 并返回严格 action、结构错误哨兵或解析失败。"""
         response = await self.llm.ainvoke(messages)
         content = response.content if hasattr(response, "content") else str(response)
         # 回填模型输出到历史，供下一轮上下文连续
@@ -525,8 +867,10 @@ class ReActToolRunner:
         return self._parse_action(content)
 
     @staticmethod
-    def _parse_action(content: str) -> dict | None:
-        """从 LLM 输出中提取 JSON action，容忍 markdown 代码块包裹。"""
+    def _parse_action(content: object) -> dict | object | None:
+        """解析并严格验证共享 action schema；不可信类型直接失败。"""
+        if not isinstance(content, str):
+            return None
         text = content.strip()
         if "```" in text:
             # 去掉 ```json ... ``` 包裹
@@ -543,7 +887,26 @@ class ReActToolRunner:
             return None
         try:
             action = json.loads(text[start : end + 1])
-            return action if isinstance(action, dict) else None
+            if not isinstance(action, dict):
+                return None
+            act_type = action.get("action")
+            if not isinstance(act_type, str) or act_type not in {
+                "tool_call",
+                "final_answer",
+            }:
+                return _INVALID_ACTION
+            if act_type == "tool_call":
+                tool_name = action.get("tool_name")
+                arguments = action.get("arguments")
+                if (
+                    not isinstance(tool_name, str)
+                    or not tool_name.strip()
+                    or not isinstance(arguments, dict)
+                ):
+                    return _INVALID_ACTION
+            elif not isinstance(action.get("answer"), str):
+                return _INVALID_ACTION
+            return action
         except json.JSONDecodeError:
             return None
 
@@ -557,6 +920,7 @@ class ReActToolRunner:
         evidence: list[EvidencePacket] | None = None,
         tool_attempts: list[ToolAttempt] | None = None,
         gate_action: str | None = None,
+        run_state: _RunState | None = None,
     ) -> ReActResult:
         return ReActResult(
             answer=answer,
@@ -567,4 +931,10 @@ class ReActToolRunner:
             evidence=None if evidence is None else list(evidence),
             tool_attempts=tuple(tool_attempts or []),
             gate_action=gate_action,
+            gate_decision=(run_state.gate_decision if run_state else None),
+            critic_invocation=(run_state.critic_invocation if run_state else None),
+            critic_call_count=(run_state.critic_call_count if run_state else 0),
+            supplemental_retrieval_count=(
+                run_state.supplemental_retrieval_count if run_state else 0
+            ),
         )

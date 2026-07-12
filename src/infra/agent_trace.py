@@ -36,6 +36,7 @@ _SAFE_NODES = {
     "run",
     "decide",
     "evidence_critic",
+    "model_critic",
     "final_answer",
     "tool_call",
     "max_steps",
@@ -70,6 +71,10 @@ _SAFE_EVENT_CODES = {
     "TOOL_FAILED",
     "DECISION_UNKNOWN_ACTION",
     "MAX_STEPS_REACHED",
+    "CRITIC_SHADOW_REVIEWED",
+    "CRITIC_SHADOW_UNAVAILABLE",
+    "CRITIC_ENFORCE_REVIEWED",
+    "CRITIC_ENFORCE_UNAVAILABLE",
 }
 
 _MAX_TRACE_STEP = 1_000_000
@@ -235,6 +240,7 @@ class AgentTracer:
         status: str | None = None,
         observation_summary: str | None = None,
         event_code: str | None = None,
+        latency_ms: int | None = None,
     ) -> AgentTraceEvent:
         """记录严格白名单元数据；旧的自由文本参数仅为兼容接收并丢弃。"""
         _ = thought, arguments, observation_summary
@@ -262,7 +268,12 @@ class AgentTracer:
             )
         else:
             status = status or "ok"
-            latency_ms = None
+            latency_ms = _bounded_int(
+                latency_ms,
+                minimum=0,
+                maximum=_MAX_LATENCY_MS,
+                default=None,
+            )
             error_type = None
             retry_count = 0
             fallback_from = None

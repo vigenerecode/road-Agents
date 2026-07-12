@@ -68,10 +68,23 @@ async def run_knowledge_react(
     """
     from src.agents.knowledge.tool_registry_factory import build_tool_registry
     from src.agents.knowledge.react_runner import ReActToolRunner
+    from src.agents.knowledge.critic_agent import EvidenceCriticAgent
     from src.infra.agent_trace import AgentTracer
 
     deps = _build_deps(db_session, user_id, role)
     registry = build_tool_registry(deps)
+    critic = None
+    if settings.CRITIC_MODE != "off":
+        critic_llm = ChatDeepSeek(
+            model=settings.CHAT_MODEL,
+            api_key=settings.DEEPSEEK_API_KEY,
+            temperature=0,
+        )
+        critic = EvidenceCriticAgent(
+            critic_llm,
+            timeout_seconds=settings.CRITIC_TIMEOUT_SECONDS,
+            rubric_version=settings.CRITIC_RUBRIC_VERSION,
+        )
     tracer = AgentTracer()
     tracer.record(
         node="runner_start",
@@ -84,6 +97,9 @@ async def run_knowledge_react(
         max_steps=max_steps,
         tracer=tracer,
         role=role,
+        critic=critic,
+        critic_mode=settings.CRITIC_MODE,
+        critic_min_confidence=settings.CRITIC_MIN_CONFIDENCE,
     )
     return await runner.run(question)
 
