@@ -4,16 +4,15 @@
 services:
   postgres:
     image: postgres:17.9
-    container_name: tiangong-postgres
     restart: always
     environment:
       POSTGRES_USER: medical
       POSTGRES_PASSWORD: medical123
       POSTGRES_DB: medical_db
     volumes:
-      - ./docker/postgres_data:/var/lib/postgresql/data
+      - "${TIANGONG_DATA_ROOT:-./docker}/postgres_data:/var/lib/postgresql/data"
     ports:
-      - "5432:5432"
+      - "${TIANGONG_POSTGRES_PORT:-5432}:5432"
     networks:
       - tiangong-net
     healthcheck:
@@ -24,15 +23,14 @@ services:
 
   redis:
     image: redis/redis-stack:7.4.0-v3
-    container_name: tiangong-redis
     restart: always
     environment:
       REDIS_ARGS: "--appendonly yes"
     volumes:
-      - ./docker/redis_data:/data
+      - "${TIANGONG_DATA_ROOT:-./docker}/redis_data:/data"
     ports:
-      - "6379:6379"
-      - "8001:8001"
+      - "${TIANGONG_REDIS_PORT:-6379}:6379"
+      - "${TIANGONG_REDIS_UI_PORT:-8001}:8001"
     networks:
       - tiangong-net
     healthcheck:
@@ -44,14 +42,13 @@ services:
   minio:
     profiles: ["files"]
     image: minio/minio:RELEASE.2024-12-18T13-15-44Z
-    container_name: tiangong-minio
     restart: always
     environment:
       MINIO_ACCESS_KEY: minioadmin
       MINIO_SECRET_KEY: minioadmin
     command: minio server /minio_data --console-address ":9001"
     volumes:
-      - ./docker/minio_data:/minio_data
+      - "${TIANGONG_DATA_ROOT:-./docker}/minio_data:/minio_data"
     ports:
       - "9000:9000"
       - "9001:9001"
@@ -66,15 +63,14 @@ services:
   neo4j:
     profiles: ["graph"]
     image: neo4j:5.20
-    container_name: tiangong-neo4j
     restart: always
     environment:
       NEO4J_AUTH: neo4j/medical123
       NEO4J_PLUGINS: '["apoc"]'
       NEO4J_dbms_security_procedures_unrestricted: apoc.*
     volumes:
-      - ./docker/neo4j_data:/data
-      - ./docker/neo4j_logs:/logs
+      - "${TIANGONG_DATA_ROOT:-./docker}/neo4j_data:/data"
+      - "${TIANGONG_DATA_ROOT:-./docker}/neo4j_logs:/logs"
     ports:
       - "7474:7474"
       - "7687:7687"

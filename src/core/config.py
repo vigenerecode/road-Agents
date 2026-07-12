@@ -16,6 +16,15 @@ class Settings(BaseSettings):
     APP_NAME: str = "tiangong-agent"
     APP_ENV: str = "dev"
     APP_DEBUG: bool = False
+    APP_RUNTIME_MODE: Literal["minimal", "standard"] = "minimal"
+    MINIO_ENABLED: bool = False
+    NEO4J_ENABLED: bool = False
+    DEPENDENCY_CHECK_TIMEOUT_SECONDS: float = Field(
+        default=2.0,
+        gt=0.0,
+        le=10.0,
+    )
+
 
     DB_HOST: str = "localhost"
     DB_PORT: int = 5432

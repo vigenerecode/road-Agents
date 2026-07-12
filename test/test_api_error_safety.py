@@ -6,6 +6,7 @@ from loguru import logger
 
 from src import main as main_module
 from src.api.routers import chat as chat_module
+from src.core.config import Settings
 from src.core.error_response import ApiError
 from src.core.exceptions import BizException, register_exception_handlers
 from src.infra.database import get_db
@@ -244,6 +245,8 @@ async def test_chat_validation_error_does_not_echo_request_body():
 
 
 async def test_health_deps_redacts_dependency_exception(monkeypatch):
+    settings = Settings(_env_file=None, APP_RUNTIME_MODE="standard")
+
     class FailingConnection:
         async def __aenter__(self):
             raise RuntimeError(DSN_CANARY)
@@ -271,6 +274,7 @@ async def test_health_deps_redacts_dependency_exception(monkeypatch):
         return FakeRedis()
 
     monkeypatch.setattr(main_module, "engine", FakeEngine())
+    monkeypatch.setattr(main_module, "get_settings", lambda: settings)
     monkeypatch.setattr(main_module, "get_redis_client", fake_get_redis_client)
     monkeypatch.setattr(main_module, "get_minio_client", lambda: FakeMinio())
     monkeypatch.setattr(main_module, "get_neo4j_driver", lambda: FakeNeo4j())
@@ -290,12 +294,14 @@ async def test_health_deps_redacts_dependency_exception(monkeypatch):
 
     assert body["status"] == "degraded"
     assert body["trace_id"]
-    assert body["dependencies"]["postgres"] == {
-        "ok": False,
-        "code": "POSTGRES_UNAVAILABLE",
-        "message": "依赖服务不可用",
-        "trace_id": body["trace_id"],
-    }
+    postgres = body["dependencies"]["postgres"]
+    assert postgres["enabled"] is True
+    assert postgres["ok"] is False
+    assert postgres["ready"] is False
+    assert postgres["code"] == "POSTGRES_UNAVAILABLE"
+    assert postgres["message"] == "依赖服务不可用"
+    assert postgres["latency_ms"] >= 0
+    assert postgres["trace_id"] == body["trace_id"]
     blob = json.dumps(body, ensure_ascii=False)
     assert DSN_CANARY not in blob
     assert "Traceback" not in blob
@@ -305,6 +311,8 @@ async def test_health_deps_redacts_dependency_exception(monkeypatch):
 async def test_health_deps_asgi_trace_header_matches_body_and_failures(
     monkeypatch,
 ):
+    settings = Settings(_env_file=None, APP_RUNTIME_MODE="standard")
+
     class FailingConnection:
         async def __aenter__(self):
             raise RuntimeError(f"{DSN_CANARY} {PATH_CANARY}")
@@ -332,6 +340,7 @@ async def test_health_deps_asgi_trace_header_matches_body_and_failures(
         return FakeRedis()
 
     monkeypatch.setattr(main_module, "engine", FakeEngine())
+    monkeypatch.setattr(main_module, "get_settings", lambda: settings)
     monkeypatch.setattr(main_module, "get_redis_client", fake_get_redis_client)
     monkeypatch.setattr(main_module, "get_minio_client", lambda: FakeMinio())
     monkeypatch.setattr(main_module, "get_neo4j_driver", lambda: FakeNeo4j())

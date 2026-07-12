@@ -70,6 +70,53 @@ def test_settings_have_no_milvus_or_vector_backend_switch() -> None:
     )
 
 
+def test_runtime_settings_default_to_minimal_with_optional_dependencies_disabled() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.APP_RUNTIME_MODE == "minimal"
+    assert settings.MINIO_ENABLED is False
+    assert settings.NEO4J_ENABLED is False
+    assert settings.DEPENDENCY_CHECK_TIMEOUT_SECONDS == 2.0
+
+
+@pytest.mark.parametrize("runtime_mode", ["minimal", "standard"])
+def test_runtime_mode_accepts_only_supported_values(runtime_mode: str) -> None:
+    settings = Settings(_env_file=None, APP_RUNTIME_MODE=runtime_mode)
+
+    assert settings.APP_RUNTIME_MODE == runtime_mode
+
+
+def test_runtime_mode_rejects_unsupported_value() -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(_env_file=None, APP_RUNTIME_MODE="full")
+
+    assert exc_info.value.errors()[0]["type"] == "literal_error"
+
+
+@pytest.mark.parametrize("timeout", [0.01, 10.0])
+def test_dependency_timeout_accepts_bounded_values(timeout: float) -> None:
+    settings = Settings(
+        _env_file=None,
+        DEPENDENCY_CHECK_TIMEOUT_SECONDS=timeout,
+    )
+
+    assert settings.DEPENDENCY_CHECK_TIMEOUT_SECONDS == timeout
+
+
+@pytest.mark.parametrize("timeout", [0, -0.1, 10.1])
+def test_dependency_timeout_is_positive_and_bounded(timeout: float) -> None:
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(
+            _env_file=None,
+            DEPENDENCY_CHECK_TIMEOUT_SECONDS=timeout,
+        )
+
+    assert exc_info.value.errors()[0]["type"] in {
+        "greater_than",
+        "less_than_equal",
+    }
+
+
 def test_settings_ignore_removed_keys_in_an_existing_env_file(tmp_path: Path) -> None:
     legacy_env = tmp_path / ".env"
     legacy_env.write_text(

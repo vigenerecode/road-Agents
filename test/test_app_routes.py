@@ -72,6 +72,17 @@ async def test_health_deps_reports_vector_readiness_and_counts(monkeypatch):
 
     vector = body["dependencies"]["vector_store"]
     assert body["status"] == "degraded"
+    assert body["mode"] == "minimal"
+    assert body["dependencies"]["postgres"] == {
+        "enabled": False,
+        "ok": None,
+        "ready": False,
+        "code": "DEPENDENCY_DISABLED",
+        "message": "依赖未启用",
+        "latency_ms": 0,
+        "trace_id": body["trace_id"],
+    }
+    assert vector["enabled"] is True
     assert vector["ok"] is True
     assert vector["ready"] is False
     assert vector["collection_count"] == 0
@@ -79,4 +90,5 @@ async def test_health_deps_reports_vector_readiness_and_counts(monkeypatch):
     assert vector["required_collections"] == {"knowledge_docs": None}
     assert vector["code"] == "VECTOR_STORE_NOT_READY"
     assert vector["message"] == "证据库尚未就绪"
+    assert vector["latency_ms"] >= 0
     assert vector["trace_id"] == body["trace_id"]
