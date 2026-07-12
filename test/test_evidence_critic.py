@@ -125,7 +125,7 @@ async def test_runner_retrieves_more_then_finalizes():
             _tool_call("doc_rag_search"),
             _final("过早回答"),
             _tool_call("graph_rag_search"),
-            _final("基于证据的回答", ["cit-graph-1"]),
+            _final("medical.fact：supported [cit-graph-1]", ["cit-graph-1"]),
         ]
     )
     tracer = AgentTracer(persist=False)
@@ -134,7 +134,7 @@ async def test_runner_retrieves_more_then_finalizes():
     result = await runner.run("问题")
 
     assert result.stop_reason == "final_answer"
-    assert result.answer == "基于证据的回答"
+    assert result.answer == "medical.fact：supported [cit-graph-1]"
     assert result.tool_calls == ["doc_rag_search", "graph_rag_search"]
     critic_events = [event for event in tracer.events if event.node == "evidence_critic"]
     assert [event.event_code for event in critic_events] == [

@@ -5,3 +5,10 @@
 /evals/fixtures/drug_safety_demo/v1/cases/*.json text eol=lf
 /evals/fixtures/drug_safety_demo/v1/cases/*.md text eol=lf
 /evals/fixtures/drug_safety_demo/v1/traces/*.jsonl text eol=lf
+/evals/datasets/drug_safety_demo_v2.jsonl text eol=lf
+/evals/datasets/drug_safety_demo_v2.manifest.json text eol=lf
+/evals/fixtures/drug_safety_demo/v2/*.json text eol=lf
+/evals/fixtures/drug_safety_demo/v2/*.md text eol=lf
+/evals/fixtures/drug_safety_demo/v2/cases/*.json text eol=lf
+/evals/fixtures/drug_safety_demo/v2/cases/*.md text eol=lf
+/evals/fixtures/drug_safety_demo/v2/traces/*.jsonl text eol=lf

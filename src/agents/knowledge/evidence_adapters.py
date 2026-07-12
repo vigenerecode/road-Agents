@@ -306,6 +306,7 @@ def _records_to_packets(
     permission: ToolPermission,
     allowed_roles: tuple[str, ...] | None,
     preserve_llm_provenance: bool = False,
+    accept_claims: bool = False,
 ) -> list[EvidencePacket]:
     packets: list[EvidencePacket] = []
     seen: set[str] = set()
@@ -336,7 +337,11 @@ def _records_to_packets(
         if evidence_id in seen:
             continue
         seen.add(evidence_id)
-        claim_key, claim_value = _claim_from_mapping(raw_content)
+        claim_key, claim_value = (
+            _claim_from_mapping(raw_content)
+            if accept_claims
+            else (None, None)
+        )
         packets.append(EvidencePacket(
             evidence_id=evidence_id,
             source_id=source_id,
@@ -416,6 +421,7 @@ def rule_findings_to_packets(
         permission=permission,
         allowed_roles=allowed_roles,
         preserve_llm_provenance=True,
+        accept_claims=True,
     )
 
 

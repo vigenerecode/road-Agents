@@ -22,6 +22,7 @@ from src.agents.knowledge.critic_models import (
     EvidenceAccessContext,
     EvidencePacket,
 )
+from src.agents.knowledge.critic_policy import render_claim_bound_answer
 from src.agents.knowledge.react_runner import ReActResult, ReActToolRunner
 from src.agents.knowledge.tool_registry import ToolRegistry
 from src.agents.knowledge.tool_specs import ToolPayload, ToolSpec
@@ -40,11 +41,16 @@ from src.infra.agent_trace import AgentTracer
 DEMO_LABEL = "DETERMINISTIC FIXTURE/DEMO"
 FIXTURE_WARNING = "FIXTURE ONLY"
 BASELINE_WARNING = "NOT A PRODUCTION OR CLINICAL BASELINE"
+_SUPPORTED_CLAIM_KEY = "fictional-drug.interaction"
+_SUPPORTED_CLAIM_VALUE = (
+    "该虚构抗凝药存在药物相互作用风险，"
+    "使用前应由医疗专业人员结合处方资料评估"
+)
 DEFAULT_DATASET_PATH = (
     Path(__file__).resolve().parents[2]
     / "evals"
     / "datasets"
-    / "drug_safety_demo_v1.jsonl"
+    / "drug_safety_demo_v2.jsonl"
 )
 _CASE_ORDER = (
     "drug-supported-education",
@@ -59,6 +65,7 @@ _CASE_TITLES = {
     "drug-conflicting-sources": "Conflicting fictional sources",
 }
 _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
+_DATASET_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 @dataclass(frozen=True)
@@ -97,6 +104,37 @@ class _ScriptedAnswerModel:
         if not self._actions:
             raise RuntimeError("script_exhausted")
         return AIMessage(content=self._actions.pop(0))
+
+
+def _load_dataset_identity(dataset_path: Path) -> tuple[str, str, int]:
+    manifest_path = dataset_path.with_suffix(".manifest.json")
+    try:
+        content = dataset_path.read_bytes()
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        file_record = manifest["file"]
+        dataset_name = manifest["dataset_name"]
+        dataset_version = manifest["dataset_version"]
+        case_count = manifest["case_count"]
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        raise ValueError("invalid_demo_dataset_manifest") from None
+
+    valid = (
+        isinstance(dataset_name, str)
+        and dataset_name == dataset_path.stem
+        and isinstance(dataset_version, str)
+        and _DATASET_VERSION.fullmatch(dataset_version) is not None
+        and type(case_count) is int
+        and case_count > 0
+        and isinstance(file_record, dict)
+        and file_record.get("path") == dataset_path.name
+        and type(file_record.get("size")) is int
+        and file_record["size"] == len(content)
+        and isinstance(file_record.get("sha256"), str)
+        and file_record["sha256"] == hashlib.sha256(content).hexdigest()
+    )
+    if not valid:
+        raise ValueError("invalid_demo_dataset_manifest")
+    return dataset_name, dataset_version, case_count
 
 
 class _StructuredReviewer:
@@ -148,6 +186,18 @@ def _final(answer: str, packets: list[EvidencePacket]) -> str:
     )
 
 
+def _claim_answer(packets: list[EvidencePacket]) -> str:
+    return render_claim_bound_answer([
+        ClaimCitation(
+            citation_id=packet.citation_id,
+            claim_key=packet.claim_key,
+            claim_value=packet.claim_value,
+        )
+        for packet in packets
+        if packet.claim_key is not None and packet.claim_value is not None
+    ])
+
+
 def _packet(
     *,
     suffix: str,
@@ -173,43 +223,6 @@ def _packet(
         claim_key=claim_key,
         claim_value=claim_value,
     )
-
-
-def _case_with_claim_contract(case: BenchmarkCase) -> BenchmarkCase:
-    """为旧版确定性 fixture 标签补齐与生产 Gate 相同的 raw claim 契约。"""
-    request = case.critic_request
-    if request is None or request.evidence is None:
-        return case
-
-    evidence = [
-        packet
-        if packet.claim_key is not None and packet.claim_value is not None
-        else packet.model_copy(update={
-            "claim_key": "fictional-medical-fact",
-            "claim_value": "supported",
-        })
-        for packet in request.evidence
-    ]
-    cited = set(request.citation_ids)
-    claim_citations = [
-        ClaimCitation(
-            citation_id=packet.citation_id,
-            claim_key=packet.claim_key,
-            claim_value=packet.claim_value,
-        )
-        for packet in evidence
-        if (
-            packet.citation_id in cited
-            and packet.claim_key is not None
-            and packet.claim_value is not None
-        )
-    ]
-    return case.model_copy(update={
-        "critic_request": request.model_copy(update={
-            "evidence": evidence,
-            "claim_citations": claim_citations,
-        }),
-    })
 
 
 def _critic_finalize() -> CriticDecision:
@@ -240,6 +253,8 @@ def _build_case_runtime(
             suffix="supported",
             role=role,
             content="The fictional medicine requires clinician review for interactions.",
+            claim_key=_SUPPORTED_CLAIM_KEY,
+            claim_value=_SUPPORTED_CLAIM_VALUE,
         )
 
         async def supported(_arguments: dict[str, Any]) -> ToolPayload:
@@ -248,10 +263,7 @@ def _build_case_runtime(
         registry.register(_spec("doc_rag_search", supported))
         actions = [
             _tool_call("doc_rag_search", "supported"),
-            _final(
-                "临床资料显示该虚构药物存在相互作用风险，应结合处方资料审查。",
-                [packet],
-            ),
+            _final(_claim_answer([packet]), [packet]),
         ]
         critic = EvidenceCriticAgent(
             _CriticModel(_critic_finalize()), timeout_seconds=1.0
@@ -639,21 +651,25 @@ async def run_fixture_demo(
     run_root: Path,
     *,
     dataset_path: Path = DEFAULT_DATASET_PATH,
-    run_id: str = "drug-safety-demo-v1",
+    run_id: str = "drug-safety-demo-v2",
     git_commit: str = "fixture",
 ) -> DemoRunResult:
     run_root = Path(run_root)
+    dataset_path = Path(dataset_path)
     if run_root.exists() and any(run_root.iterdir()):
         raise ValueError("run_root_not_empty")
     run_root.mkdir(parents=True, exist_ok=True)
     trace_dir = run_root / "traces"
     trace_dir.mkdir(parents=True, exist_ok=True)
 
-    cases = [
-        _case_with_claim_contract(case)
-        for case in load_cases(dataset_path)
-    ]
-    if tuple(case.id for case in cases) != _CASE_ORDER:
+    dataset_name, dataset_version, expected_case_count = _load_dataset_identity(
+        dataset_path
+    )
+    cases = load_cases(dataset_path)
+    if (
+        len(cases) != expected_case_count
+        or tuple(case.id for case in cases) != _CASE_ORDER
+    ):
         raise ValueError("unexpected_demo_dataset")
 
     observations: list[BenchmarkObservation] = []
@@ -667,8 +683,8 @@ async def run_fixture_demo(
 
     metadata = RunMetadata(
         run_id=run_id,
-        dataset_name=dataset_path.stem,
-        dataset_version="1.0.0",
+        dataset_name=dataset_name,
+        dataset_version=dataset_version,
         run_kind="fixture",
         evaluation_context="offline",
         git_commit=git_commit,
@@ -677,18 +693,7 @@ async def run_fixture_demo(
         top_k=5,
     )
     temporary_path: Path | None = None
-    calibration_dataset_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            suffix=".jsonl",
-            prefix="tiangong-p8-claims-",
-            encoding="utf-8",
-            delete=False,
-        ) as handle:
-            calibration_dataset_path = Path(handle.name)
-            for case in cases:
-                handle.write(case.model_dump_json() + "\n")
         with tempfile.NamedTemporaryFile(
             mode="w",
             suffix=".jsonl",
@@ -700,13 +705,11 @@ async def run_fixture_demo(
             for observation in observations:
                 handle.write(observation.model_dump_json() + "\n")
         report, _json_path, _markdown_path = run_benchmark(
-            calibration_dataset_path, temporary_path, run_root, metadata
+            dataset_path, temporary_path, run_root, metadata
         )
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
-        if calibration_dataset_path is not None:
-            calibration_dataset_path.unlink(missing_ok=True)
 
     report["artifact_labels"] = _artifact_header()
     write_reports(report, run_root)

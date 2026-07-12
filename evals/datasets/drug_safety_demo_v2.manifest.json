@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "dataset_name": "drug_safety_demo_v2",
+  "dataset_version": "2.0.0",
+  "run_kind": "fixture",
+  "evaluation_context": "offline",
+  "label_source": "deterministic_synthetic",
+  "contains_patient_data": false,
+  "baseline_eligible": false,
+  "enforcement_eligible": false,
+  "case_count": 4,
+  "file": {
+    "path": "drug_safety_demo_v2.jsonl",
+    "size": 7833,
+    "sha256": "4d1393ec45e81b978fb3a2f06766485f2c249b5a2cdb8f27e5677efec7d45251"
+  },
+  "limitations": [
+    "Fictional deterministic fixture data only.",
+    "Not a production or clinical baseline.",
+    "Not eligible for online enforcement decisions."
+  ]
+}

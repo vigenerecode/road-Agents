@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from src.agents.knowledge.critic_models import (
+    ClaimCitation,
     CriticDecision,
     CriticRequest,
     EvidenceAccessContext,
@@ -12,6 +13,7 @@ from src.agents.knowledge.critic_models import (
 from src.agents.knowledge.critic_policy import (
     apply_model_critic,
     classify_risk,
+    render_claim_bound_answer,
     review_critic_request,
     should_call_model_critic,
 )
@@ -66,7 +68,7 @@ def _attempt(
 def _request(
     *,
     question: str = "糖尿病是什么？",
-    draft_answer: str = "候选回答",
+    draft_answer: str | None = None,
     role: str = "patient",
     evidence: list[EvidencePacket] | None = None,
     citation_ids: list[str] | None = None,
@@ -92,6 +94,14 @@ def _request(
                 and packet.claim_value is not None
             )
         ]
+    if draft_answer is None:
+        draft_answer = (
+            render_claim_bound_answer([
+                ClaimCitation(**binding) for binding in claim_citations
+            ])
+            if claim_citations
+            else "候选回答"
+        )
     request_values = dict(
         question=question,
         role=role,
@@ -364,11 +374,13 @@ def test_candidate_claim_mapping_must_exactly_match_raw_packet_claim():
     packet = _packet(
         claim_key="aspirin.interaction",
         claim_value="present",
+        role="doctor",
     )
 
     decision = review_critic_request(
         _request(
             evidence=[packet],
+            role="doctor",
             citation_ids=[packet.citation_id],
             claim_citations=[{
                 "citation_id": packet.citation_id,
@@ -377,6 +389,61 @@ def test_candidate_claim_mapping_must_exactly_match_raw_packet_claim():
             }],
             retry_used=True,
         ),
+    )
+
+    assert decision.action == "safe_fallback"
+    assert decision.reason_code == "unsupported_claim"
+
+
+def test_valid_claim_mapping_cannot_wrap_an_unrelated_medical_answer():
+    packet = _packet(
+        claim_key="aspirin.interaction",
+        claim_value="存在需要专业评估的药物相互作用风险",
+        role="doctor",
+    )
+
+    decision = review_critic_request(
+        _request(
+            question="患者是否需要调整阿司匹林剂量？",
+            role="doctor",
+            draft_answer="患者应立即停药并增加剂量。",
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+            retry_used=True,
+        ),
+    )
+
+    assert decision.action == "safe_fallback"
+    assert decision.reason_code == "unsupported_claim"
+
+
+@pytest.mark.parametrize(
+    ("prefix", "suffix"),
+    [(" ", ""), ("", "\n"), ("\u00a0", "")],
+)
+def test_claim_bound_answer_rejects_outer_whitespace(prefix: str, suffix: str):
+    packet = _packet(
+        claim_key="aspirin.interaction",
+        claim_value="存在需要专业评估的药物相互作用风险",
+        role="doctor",
+    )
+    canonical = render_claim_bound_answer([
+        ClaimCitation(
+            citation_id=packet.citation_id,
+            claim_key=packet.claim_key,
+            claim_value=packet.claim_value,
+        )
+    ])
+
+    decision = review_critic_request(
+        _request(
+            question="患者是否需要调整阿司匹林剂量？",
+            role="doctor",
+            draft_answer=f"{prefix}{canonical}{suffix}",
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+            retry_used=True,
+        )
     )
 
     assert decision.action == "safe_fallback"

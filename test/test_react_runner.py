@@ -14,6 +14,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from src.agents.knowledge.critic_models import (
+    ClaimCitation,
     CriticDecision,
     EvidenceAccessContext,
     EvidencePacket,
@@ -24,6 +25,7 @@ from src.agents.knowledge.react_runner import (
     MAX_STEPS_SAFETY_MESSAGE,
     ReActToolRunner,
 )
+from src.agents.knowledge.critic_policy import render_claim_bound_answer
 from src.agents.knowledge.tool_registry import ToolRegistry
 from src.agents.knowledge.tool_specs import ToolPayload, ToolResult, ToolSpec
 
@@ -98,7 +100,7 @@ def _tool_call(tool_name: str, question: str = "q") -> str:
 
 
 def _final(
-    answer: str = "最终回答",
+    answer: str | None = "最终回答",
     sources: list[str] | None = None,
     claims: list[dict[str, str]] | None = None,
 ) -> str:
@@ -112,6 +114,12 @@ def _final(
             }
             for citation_id in normalized_sources
         ]
+    if answer is None and claims:
+        answer = render_claim_bound_answer([
+            ClaimCitation(**binding) for binding in claims
+        ])
+    if answer is None:
+        answer = "最终回答"
     return json.dumps({
         "thought": "证据足够",
         "action": "final_answer",
@@ -119,6 +127,23 @@ def _final(
         "sources": normalized_sources,
         "claims": claims,
     }, ensure_ascii=False)
+
+
+def _bound_answer(sources: list[str]) -> str:
+    return render_claim_bound_answer([
+        ClaimCitation(
+            citation_id=citation_id,
+            claim_key="medical.fact",
+            claim_value="supported",
+        )
+        for citation_id in sources
+    ])
+
+
+def test_final_helper_preserves_explicit_untrusted_answer():
+    payload = json.loads(_final("PRIVATE_DRAFT_ANSWER_CANARY", ["cit-doc-1"]))
+
+    assert payload["answer"] == "PRIVATE_DRAFT_ANSWER_CANARY"
 
 
 def _registry_with(handler, name="doc_rag_search", **spec_kw) -> ToolRegistry:
@@ -148,6 +173,8 @@ def _raw_evidence(
     role: str = "patient",
     suffix: str = "doc-1",
     tool_name: str = "doc_rag_search",
+    claim_key: str = "medical.fact",
+    claim_value: str = "supported",
 ) -> EvidencePacket:
     return EvidencePacket(
         evidence_id=f"ev-{suffix}",
@@ -162,8 +189,8 @@ def _raw_evidence(
             tool_permission="read",
             allowed_roles=None,
         ),
-        claim_key="medical.fact",
-        claim_value="supported",
+        claim_key=claim_key,
+        claim_value=claim_value,
     )
 
 
@@ -279,13 +306,13 @@ async def test_tool_call_then_final(tmp_path):
     reg = _registry_with(handler)
     llm = FakeLLM([
         _tool_call("doc_rag_search"),
-        _final("这是答案", ["cit-doc-1"]),
+        _final(None, ["cit-doc-1"]),
     ])
     runner = ReActToolRunner(llm, reg, tracer=_tracer_in(tmp_path))
 
     result = await runner.run("高血压用什么药")
     assert result.stop_reason == "final_answer"
-    assert result.answer == "这是答案"
+    assert result.answer == _bound_answer(["cit-doc-1"])
     assert result.tool_calls == ["doc_rag_search"]
 
 
@@ -335,7 +362,7 @@ async def test_duplicate_call_blocked(tmp_path):
     llm = FakeLLM([
         _tool_call("doc_rag_search", "同样的问题"),
         _tool_call("doc_rag_search", "同样的问题"),
-        _final("回答", ["cit-doc-1"]),
+        _final(None, ["cit-doc-1"]),
     ])
     runner = ReActToolRunner(llm, reg, tracer=_tracer_in(tmp_path))
 
@@ -483,7 +510,7 @@ async def test_runner_transports_evidence_state_and_safe_attempts(tmp_path):
     runner = ReActToolRunner(
         FakeLLM([
             _tool_call("doc_rag_search"),
-            _final("回答", ["cit-doc-1"]),
+            _final(None, ["cit-doc-1"]),
         ]),
         _registry_with(handler),
         tracer=_tracer_in(tmp_path),
@@ -541,7 +568,7 @@ async def test_runner_trace_and_repr_do_not_leak_candidate_or_evidence(tmp_path)
     )
     result_repr = repr(result)
 
-    assert result.stop_reason == "final_answer"
+    assert result.stop_reason == "insufficient_evidence"
     for canary in (
         question_canary,
         answer_canary,
@@ -589,7 +616,7 @@ async def test_registry_fallback_records_both_real_dispatch_attempts(tmp_path):
     runner = ReActToolRunner(
         FakeLLM([
             _tool_call("doc_rag_search"),
-            _final("回答", ["cit-graph-1"]),
+            _final(None, ["cit-graph-1"]),
         ]),
         registry,
         tracer=_tracer_in(tmp_path),
@@ -685,7 +712,7 @@ async def test_same_canonical_packet_with_different_tool_and_score_is_deduplicat
         FakeLLM([
             _tool_call("doc_rag_search"),
             _tool_call("graph_rag_search"),
-            _final("候选回答", ["cit-doc-1"]),
+            _final(None, ["cit-doc-1"]),
         ]),
         registry,
         tracer=_tracer_in(tmp_path),
@@ -1143,7 +1170,7 @@ async def test_model_critic_off_calls_zero_for_eligible_high_risk_candidate(tmp_
     runner = ReActToolRunner(
         FakeLLM([
             _tool_call("doc_rag_search"),
-            _final("应停用该药", ["cit-doc-1"]),
+            _final(None, ["cit-doc-1"]),
         ]),
         _registry_with(handler),
         role="doctor",
@@ -1154,7 +1181,7 @@ async def test_model_critic_off_calls_zero_for_eligible_high_risk_candidate(tmp_
 
     result = await runner.run("患者是否应该停用华法林？")
 
-    assert result.answer == "应停用该药"
+    assert result.answer == _bound_answer(["cit-doc-1"])
     assert result.stop_reason == "final_answer"
     assert critic.calls == 0
     assert result.gate_decision.action == "finalize"
@@ -1209,7 +1236,7 @@ async def test_shadow_calls_once_but_never_changes_published_result(
     critic = FakeCritic(invocation)
     llm = FakeLLM([
         _tool_call("doc_rag_search"),
-        _final("保持原答案", ["cit-doc-1"]),
+        _final(None, ["cit-doc-1"]),
         _tool_call("doc_rag_search", "不应执行"),
     ])
     runner = ReActToolRunner(
@@ -1223,7 +1250,7 @@ async def test_shadow_calls_once_but_never_changes_published_result(
 
     result = await runner.run("患者是否应该停用华法林？")
 
-    assert result.answer == "保持原答案"
+    assert result.answer == _bound_answer(["cit-doc-1"])
     assert result.stop_reason == "final_answer"
     assert result.tool_calls == ["doc_rag_search"]
     assert critic.calls == 1
@@ -1261,7 +1288,7 @@ async def test_low_and_medium_risk_candidates_skip_model_critic(
         registry = _registry_with(handler)
         scripted = [
             _tool_call("doc_rag_search"),
-            _final(answer, ["cit-doc-1"]),
+            _final(None, ["cit-doc-1"]),
         ]
     runner = ReActToolRunner(
         FakeLLM(scripted),
@@ -1300,7 +1327,7 @@ async def test_enforce_unavailable_or_low_confidence_fails_closed(
     runner = ReActToolRunner(
         FakeLLM([
             _tool_call("doc_rag_search"),
-            _final("不得发布的草稿", ["cit-doc-1"]),
+            _final(None, ["cit-doc-1"]),
         ]),
         _registry_with(handler),
         role="doctor",
@@ -1360,9 +1387,9 @@ async def test_enforce_retrieve_more_uses_one_dispatch_then_one_final_and_stops(
     critic = FakeCritic(_critic_invocation("retrieve_more"))
     llm = FakeLLM([
         _tool_call("doc_rag_search"),
-        _final("初稿", ["cit-doc-1"]),
+        _final(None, ["cit-doc-1"]),
         _tool_call("graph_rag_search", "fixed retry"),
-        _final("补检索后答案", ["cit-doc-1", "cit-graph-2"]),
+        _final(None, ["cit-doc-1", "cit-graph-2"]),
         _final("不应执行"),
     ])
     runner = ReActToolRunner(
@@ -1377,7 +1404,7 @@ async def test_enforce_retrieve_more_uses_one_dispatch_then_one_final_and_stops(
 
     result = await runner.run("患者是否应该停用华法林？")
 
-    assert result.answer == "补检索后答案"
+    assert result.answer == _bound_answer(["cit-doc-1", "cit-graph-2"])
     assert result.stop_reason == "final_answer"
     assert result.steps == 4
     assert result.tool_calls == ["doc_rag_search", "graph_rag_search"]
@@ -1411,7 +1438,7 @@ async def test_critic_retrieval_uses_same_budget_as_gate_retry(tmp_path):
     llm = FakeLLM([
         _final("无证据初稿"),
         _tool_call("doc_rag_search"),
-        _final("有证据初稿", ["cit-doc-1"]),
+        _final(None, ["cit-doc-1"]),
         _tool_call("doc_rag_search", "不应执行"),
     ])
     runner = ReActToolRunner(
@@ -1474,7 +1501,7 @@ async def test_critic_retrieval_rejects_non_final_second_action_safely(
     runner = ReActToolRunner(
         FakeLLM([
             _tool_call("doc_rag_search"),
-            _final("初稿", ["cit-doc-1"]),
+            _final(None, ["cit-doc-1"]),
             _tool_call("graph_rag_search"),
             post_critic_action,
             _final("不应执行"),
@@ -1504,6 +1531,7 @@ async def test_critic_trace_and_retry_prompt_drop_all_untrusted_canaries(tmp_pat
             evidence=[_raw_evidence(
                 "PRIVATE_EVIDENCE_CONTENT_CANARY", role="doctor",
                 suffix="private-evidence-id",
+                claim_value="PRIVATE_DRAFT_ANSWER_CANARY",
             )],
         )
 
@@ -1520,7 +1548,15 @@ async def test_critic_trace_and_retry_prompt_drop_all_untrusted_canaries(tmp_pat
     ))
     llm = FakeLLM([
         _tool_call("doc_rag_search"),
-        _final("PRIVATE_DRAFT_ANSWER_CANARY", ["cit-private-evidence-id"]),
+        _final(
+            None,
+            ["cit-private-evidence-id"],
+            claims=[{
+                "citation_id": "cit-private-evidence-id",
+                "claim_key": "medical.fact",
+                "claim_value": "PRIVATE_DRAFT_ANSWER_CANARY",
+            }],
+        ),
         "not-json",
     ])
     runner = ReActToolRunner(
@@ -1579,7 +1615,7 @@ async def test_enforce_retrieve_more_requires_two_remaining_steps(tmp_path):
     critic = FakeCritic(_critic_invocation("retrieve_more"))
     llm = FakeLLM([
         _tool_call("doc_rag_search"),
-        _final("初稿", ["cit-doc-1"]),
+        _final(None, ["cit-doc-1"]),
         _tool_call("doc_rag_search", "不应执行"),
     ])
     runner = ReActToolRunner(
@@ -1626,7 +1662,7 @@ async def test_enforce_retrieve_more_requires_a_visible_tool(tmp_path):
     critic = FakeCritic(_critic_invocation("retrieve_more"))
     llm = FakeLLM([
         _tool_call("doc_rag_search"),
-        _final("初稿", ["cit-doc-1"]),
+        _final(None, ["cit-doc-1"]),
         _tool_call("doc_rag_search", "不应执行"),
     ])
     runner = ReActToolRunner(
@@ -1674,7 +1710,7 @@ async def test_critic_retrieval_rejects_invalid_first_action_without_dispatch(
     runner = ReActToolRunner(
         FakeLLM([
             _tool_call("doc_rag_search"),
-            _final("初稿", ["cit-doc-1"]),
+            _final(None, ["cit-doc-1"]),
             retry_action,
             _final("不应执行"),
         ]),
@@ -1734,9 +1770,9 @@ async def test_post_critic_gate_second_retrieval_request_terminates_safely(
     runner = ReActToolRunner(
         FakeLLM([
                 _tool_call("doc_rag_search"),
-                _final("初稿", ["cit-doc-1"]),
+                _final(None, ["cit-doc-1"]),
                 _tool_call("graph_rag_search"),
-                _final("补检索后草稿", ["cit-doc-1", "cit-graph-2"]),
+                _final(None, ["cit-doc-1", "cit-graph-2"]),
             _tool_call("graph_rag_search", "不应执行"),
         ]),
         registry,
@@ -1838,7 +1874,7 @@ async def test_critic_retrieval_llm_exception_uses_fixed_safe_fallback(
     )
     llm = ScriptedExceptionLLM([
         _tool_call("doc_rag_search"),
-        _final("初稿", ["cit-doc-1"]),
+        _final(None, ["cit-doc-1"]),
         *retry_items,
     ])
     critic = FakeCritic(_critic_invocation("retrieve_more"))
@@ -1887,7 +1923,7 @@ async def test_critic_retrieval_requires_new_structured_evidence_before_final(
     critic = FakeCritic(_critic_invocation("retrieve_more"))
     llm = FakeLLM([
         _tool_call("doc_rag_search"),
-        _final("初稿", ["cit-doc-1"]),
+        _final(None, ["cit-doc-1"]),
         _tool_call("graph_rag_search"),
         _final("不得发布的补检索草稿", ["cit-doc-1"]),
     ])
@@ -1952,7 +1988,7 @@ async def test_critic_retrieval_final_must_cite_new_evidence(
     runner = ReActToolRunner(
         FakeLLM([
             _tool_call("doc_rag_search"),
-            _final("初稿", ["cit-doc-1"]),
+            _final(None, ["cit-doc-1"]),
             _tool_call("graph_rag_search"),
             final_payload,
         ]),

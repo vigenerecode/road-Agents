@@ -304,15 +304,41 @@ def test_production_adapters_bind_explicit_raw_claims():
         )[0],
     ]
 
-    assert {
-        (packet.source_type, packet.claim_key, packet.claim_value)
-        for packet in packets
-    } == {
-        ("document", "aspirin.interaction", "present"),
-        ("graph", "aspirin.interaction", "present"),
-        ("sql", "aspirin.interaction", "present"),
-        ("rule", "aspirin.interaction", "present"),
-    }
+    assert (
+        packets[0].source_type,
+        packets[0].claim_key,
+        packets[0].claim_value,
+    ) == ("document", "aspirin.interaction", "present")
+    assert packets[1].source_type == "graph"
+    assert packets[1].claim_key is None
+    assert packets[1].claim_value is None
+    assert packets[2].source_type == "sql"
+    assert packets[2].claim_key is None
+    assert packets[2].claim_value is None
+    assert (
+        packets[3].source_type,
+        packets[3].claim_key,
+        packets[3].claim_value,
+    ) == ("rule", "aspirin.interaction", "present")
+
+
+def test_sql_rows_cannot_promote_llm_controlled_aliases_to_trusted_claims():
+    adapters = _adapters()
+
+    packet = adapters.sql_rows_to_packets(
+        [{
+            "name": "药物A",
+            "claim_key": "drug.dosage",
+            "claim_value": "safe",
+        }],
+        tool_name="nl2sql_query",
+        role="doctor",
+        allowed_roles=OPERATION_ROLES,
+    )[0]
+
+    assert packet.generated_by_llm is False
+    assert packet.claim_key is None
+    assert packet.claim_value is None
 
 
 def test_rule_adapter_is_stable_and_only_uses_deterministic_findings():

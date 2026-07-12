@@ -145,3 +145,5 @@ traces/
 # P8 deterministic fixture traces are generated, sanitized, and manifest-hashed.
 !/evals/fixtures/drug_safety_demo/v1/traces/
 !/evals/fixtures/drug_safety_demo/v1/traces/*.jsonl
+!/evals/fixtures/drug_safety_demo/v2/traces/
+!/evals/fixtures/drug_safety_demo/v2/traces/*.jsonl

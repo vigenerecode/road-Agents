@@ -11,6 +11,7 @@ import unicodedata
 from typing import Literal
 
 from src.agents.knowledge.critic_models import (
+    ClaimCitation,
     CriticDecision,
     CriticReasonCode,
     CriticRequest,
@@ -252,6 +253,16 @@ def _has_exact_claim_bindings(
     return bool(expected) and declared == expected
 
 
+def render_claim_bound_answer(
+    bindings: list[ClaimCitation] | tuple[ClaimCitation, ...],
+) -> str:
+    """把可信 claim 确定性渲染为唯一允许的非低风险回答。"""
+    return "\n".join(
+        f"{binding.claim_key}：{binding.claim_value} [{binding.citation_id}]"
+        for binding in bindings
+    )
+
+
 def _can_retry(request: CriticRequest) -> bool:
     attempted = {attempt.tool_name for attempt in request.tool_attempts}
     has_untried = any(name not in attempted for name in request.available_tools)
@@ -375,6 +386,21 @@ def review_critic_request(request: CriticRequest) -> CriticDecision:
         return _decision(
             "safe_fallback", risk=risk, reason_code="unsupported_claim"
         )
+    if risk != "low":
+        bindings_by_citation = {
+            binding.citation_id: binding
+            for binding in request.claim_citations
+        }
+        ordered_bindings = [
+            bindings_by_citation[citation_id]
+            for citation_id in request.citation_ids
+        ]
+        if request.draft_answer != render_claim_bound_answer(
+            ordered_bindings,
+        ):
+            return _decision(
+                "safe_fallback", risk=risk, reason_code="unsupported_claim"
+            )
 
     return _decision(
         "finalize",
@@ -456,6 +482,7 @@ __all__ = [
     "apply_model_critic",
     "classify_risk",
     "is_explicit_low_risk_response",
+    "render_claim_bound_answer",
     "review_critic_request",
     "should_call_model_critic",
 ]

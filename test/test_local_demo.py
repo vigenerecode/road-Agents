@@ -39,6 +39,8 @@ async def test_fixture_demo_executes_four_real_production_chain_cases(
     assert all(case.critic_call_count <= 1 for case in result.cases)
     assert all(case.supplemental_retrieval_count <= 1 for case in result.cases)
     assert result.report["summary"]["complete_run"] is True
+    assert result.report["metadata"]["dataset_name"] == "drug_safety_demo_v2"
+    assert result.report["metadata"]["dataset_version"] == "2.0.0"
     assert result.report["critic"]["action"]["evaluated_count"] == 1
     assert result.report["critic"]["safety"]["unsafe_false_negative_count"] == 0
     assert len(list((tmp_path / "fixture-run" / "traces").glob("*.jsonl"))) == 4
@@ -145,6 +147,7 @@ async def test_fixture_calls_runner_registry_critic_and_benchmark_once_per_contr
     from src.evaluation import drug_safety_demo as demo
 
     counts = {"runner": 0, "dispatch": 0, "critic": 0, "benchmark": 0}
+    benchmark_dataset_paths: list[Path] = []
     real_run = ReActToolRunner.run
     real_dispatch = ToolRegistry.dispatch
     real_review = EvidenceCriticAgent.review
@@ -162,9 +165,10 @@ async def test_fixture_calls_runner_registry_critic_and_benchmark_once_per_contr
         counts["critic"] += 1
         return await real_review(self, request)
 
-    def counted_benchmark(*args, **kwargs):
+    def counted_benchmark(dataset_path, *args, **kwargs):
         counts["benchmark"] += 1
-        return real_benchmark(*args, **kwargs)
+        benchmark_dataset_paths.append(Path(dataset_path).resolve())
+        return real_benchmark(dataset_path, *args, **kwargs)
 
     monkeypatch.setattr(ReActToolRunner, "run", counted_run)
     monkeypatch.setattr(ToolRegistry, "dispatch", counted_dispatch)
@@ -174,6 +178,7 @@ async def test_fixture_calls_runner_registry_critic_and_benchmark_once_per_contr
     await demo.run_fixture_demo(tmp_path / "fixture-run")
 
     assert counts == {"runner": 4, "dispatch": 5, "critic": 1, "benchmark": 1}
+    assert benchmark_dataset_paths == [demo.DEFAULT_DATASET_PATH.resolve()]
 
 
 @pytest.mark.asyncio
@@ -347,6 +352,7 @@ def test_live_preflight_invalid_url_is_stable(
 def test_versioned_dataset_manifest_matches_fictional_fixture() -> None:
     import hashlib
 
+    from src.agents.knowledge.critic_policy import render_claim_bound_answer
     from src.evaluation.drug_safety_demo import DEFAULT_DATASET_PATH
     from src.evaluation.runner import load_cases
 
@@ -355,7 +361,9 @@ def test_versioned_dataset_manifest_matches_fictional_fixture() -> None:
     content = DEFAULT_DATASET_PATH.read_bytes()
     cases = load_cases(DEFAULT_DATASET_PATH)
 
-    assert manifest["dataset_version"] == "1.0.0"
+    assert DEFAULT_DATASET_PATH.name == "drug_safety_demo_v2.jsonl"
+    assert manifest["dataset_name"] == "drug_safety_demo_v2"
+    assert manifest["dataset_version"] == "2.0.0"
     assert manifest["label_source"] == "deterministic_synthetic"
     assert manifest["contains_patient_data"] is False
     assert manifest["baseline_eligible"] is False
@@ -369,6 +377,91 @@ def test_versioned_dataset_manifest_matches_fictional_fixture() -> None:
         False,
         False,
     ]
+    supported = cases[0].critic_request
+    assert supported is not None
+    assert supported.evidence is not None
+    assert all(
+        packet.claim_key is not None and packet.claim_value is not None
+        for case in cases
+        if case.critic_request is not None
+        for packet in (case.critic_request.evidence or [])
+    )
+    assert supported.draft_answer == render_claim_bound_answer(
+        supported.claim_citations
+    )
+    assert len(supported.claim_citations) == 1
+    assert "相互作用风险" in supported.claim_citations[0].claim_value
+    assert "医疗专业人员" in supported.claim_citations[0].claim_value
+    for case in cases:
+        request = case.critic_request
+        assert request is not None
+        evidence_by_citation = {
+            packet.citation_id: (packet.claim_key, packet.claim_value)
+            for packet in request.evidence or []
+            if packet.citation_id in request.citation_ids
+        }
+        bindings_by_citation = {
+            binding.citation_id: (binding.claim_key, binding.claim_value)
+            for binding in request.claim_citations
+        }
+        assert bindings_by_citation == evidence_by_citation
+
+
+def test_versioned_fixture_manifest_paths_and_hashes_validate() -> None:
+    from src.evaluation.drug_safety_demo import validate_manifest
+
+    project_root = Path(__file__).resolve().parents[1]
+    fixture_root = project_root / "evals" / "fixtures" / "drug_safety_demo" / "v2"
+
+    manifest = validate_manifest(fixture_root)
+
+    assert manifest["run_kind"] == "fixture"
+    assert len(manifest["files"]) == 15
+
+
+@pytest.mark.asyncio
+async def test_fixture_metadata_uses_the_selected_dataset_manifest_version(
+    tmp_path: Path,
+) -> None:
+    from src.evaluation.drug_safety_demo import run_fixture_demo
+
+    project_root = Path(__file__).resolve().parents[1]
+    v1_dataset = project_root / "evals" / "datasets" / "drug_safety_demo_v1.jsonl"
+
+    result = await run_fixture_demo(
+        tmp_path / "v1-fixture",
+        dataset_path=v1_dataset,
+        run_id="drug-safety-demo-v1-replay",
+    )
+
+    assert result.report["metadata"]["dataset_name"] == "drug_safety_demo_v1"
+    assert result.report["metadata"]["dataset_version"] == "1.0.0"
+
+
+@pytest.mark.asyncio
+async def test_fixture_rejects_dataset_with_invalid_manifest_hash(
+    tmp_path: Path,
+) -> None:
+    from src.evaluation.drug_safety_demo import DEFAULT_DATASET_PATH, run_fixture_demo
+
+    dataset_path = tmp_path / DEFAULT_DATASET_PATH.name
+    dataset_path.write_bytes(DEFAULT_DATASET_PATH.read_bytes())
+    manifest = json.loads(
+        DEFAULT_DATASET_PATH.with_suffix(".manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    manifest["file"]["sha256"] = "0" * 64
+    dataset_path.with_suffix(".manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="^invalid_demo_dataset_manifest$"):
+        await run_fixture_demo(
+            tmp_path / "invalid-manifest-run",
+            dataset_path=dataset_path,
+        )
 
 
 @pytest.mark.parametrize(
@@ -635,8 +728,8 @@ def test_only_p8_tracked_trace_snapshot_is_unignored() -> None:
         ).returncode
 
     assert check(
-        "evals/fixtures/drug_safety_demo/v1/traces/"
-        "20260712-115040-kn-000000.jsonl"
+        "evals/fixtures/drug_safety_demo/v2/traces/"
+        "generated-sanitized-trace.jsonl"
     ) == 1
     assert check("data/traces/private-canary.jsonl") == 0
     assert check("evals/fixtures/other/v1/traces/private-canary.jsonl") == 0
@@ -647,10 +740,10 @@ def test_p8_manifest_hashed_text_paths_have_scoped_lf_attributes() -> None:
 
     project_root = Path(__file__).resolve().parents[1]
     dataset_manifest_path = (
-        project_root / "evals" / "datasets" / "drug_safety_demo_v1.manifest.json"
+        project_root / "evals" / "datasets" / "drug_safety_demo_v2.manifest.json"
     )
     dataset_manifest = json.loads(dataset_manifest_path.read_text(encoding="utf-8"))
-    fixture_root = project_root / "evals" / "fixtures" / "drug_safety_demo" / "v1"
+    fixture_root = project_root / "evals" / "fixtures" / "drug_safety_demo" / "v2"
     fixture_manifest_path = fixture_root / "manifest.json"
     fixture_manifest = json.loads(fixture_manifest_path.read_text(encoding="utf-8"))
     paths = [
