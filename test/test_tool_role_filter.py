@@ -13,7 +13,7 @@ ReAct 仍会把 nl2sql_query（运营/收入数据）和 prescription_review 暴
 from typing import get_type_hints
 from unittest.mock import MagicMock
 
-from src.agents.knowledge.tool_specs import ToolPayload
+from src.agents.knowledge.tool_specs import ToolPayload, ToolSpec
 from src.agents.knowledge.tools import KnowledgeDeps
 from src.agents.knowledge.tool_registry_factory import build_tool_registry
 
@@ -68,6 +68,34 @@ def test_admin_sees_all():
     assert registry.has("nl2sql_query") is True
     assert registry.has("prescription_review") is True
     assert registry.has("doc_rag_search") is True
+
+
+async def test_factory_passes_real_request_role_to_registry_dispatch():
+    called = False
+
+    async def doctor_only(_arguments):
+        nonlocal called
+        called = True
+        return "ok"
+
+    registry = build_tool_registry(_make_deps("doctor"))
+    registry.register(ToolSpec(
+        name="doctor_only_test",
+        description="test",
+        handler=doctor_only,
+        input_schema={
+            "type": "object",
+            "properties": {"question": {"type": "string"}},
+            "required": ["question"],
+        },
+        permission="read",
+        allowed_roles=("doctor",),
+    ))
+
+    result = await registry.dispatch("doctor_only_test", {"question": "q"})
+
+    assert result.ok is True
+    assert called is True
 
 
 def test_evidence_handlers_declare_tool_payload_return_type():

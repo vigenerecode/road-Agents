@@ -18,7 +18,7 @@ from src.agents.knowledge.tool_specs import ToolPayload, ToolSpec
 
 def build_tool_registry(deps: KnowledgeDeps) -> ToolRegistry:
     """按 KnowledgeDeps 构建已注册全部知识工具的 ToolRegistry。"""
-    registry = ToolRegistry()
+    registry = ToolRegistry(request_role=deps.role)
 
     def reg(spec: ToolSpec) -> None:
         """按当前用户角色过滤注册：allowed_roles 为 None 表示所有角色可见，

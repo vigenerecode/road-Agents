@@ -400,64 +400,187 @@ async def test_fallback_triggered_on_failure():
     assert result.fallback_from == "main"
 
 
+async def test_primary_role_denied_before_handler_execution():
+    """Registry 必须在执行 primary handler 前按真实请求角色拒绝越权调用。"""
+    calls = {"primary": 0}
+
+    async def doctor_only(_args):
+        calls["primary"] += 1
+        return "private answer"
+
+    registry = ToolRegistry(request_role="patient")
+    registry.register(_spec(
+        "doctor_only",
+        doctor_only,
+        permission="read",
+        allowed_roles=("doctor",),
+    ))
+
+    result = await registry.dispatch("doctor_only", {"question": "q"})
+
+    assert calls["primary"] == 0
+    assert result.ok is False
+    assert result.safety_code == "ROLE_ACCESS_DENIED"
+    assert [attempt.tool_name for attempt in result.attempt_chain] == [
+        "doctor_only",
+    ]
+    assert result.attempt_chain[0].status == "rejected"
+
+
+async def test_dispatch_explicit_request_role_overrides_registry_default():
+    calls = {"doctor_only": 0, "doctor_backup": 0}
+
+    async def doctor_only(_args):
+        calls["doctor_only"] += 1
+        raise RuntimeError("primary failed")
+
+    async def doctor_backup(_args):
+        calls["doctor_backup"] += 1
+        return "doctor answer"
+
+    registry = ToolRegistry()
+    registry.register(_spec(
+        "doctor_only",
+        doctor_only,
+        permission="read",
+        allowed_roles=("doctor",),
+        max_retries=0,
+        fallback_tools=("doctor_backup",),
+    ))
+    registry.register(_spec(
+        "doctor_backup",
+        doctor_backup,
+        permission="read",
+        allowed_roles=("doctor",),
+    ))
+
+    result = await registry.dispatch(
+        "doctor_only",
+        {"question": "q"},
+        request_role="doctor",
+    )
+
+    assert result.ok is True
+    assert result.content == "doctor answer"
+    assert calls["doctor_only"] == 1
+    assert calls["doctor_backup"] == 1
+
+
 async def test_registry_transports_complete_safe_fallback_attempt_chain():
+    calls = {
+        "doctor_only": 0,
+        "write": 0,
+        "high_risk": 0,
+        "safe": 0,
+    }
+
     async def primary(_args):
         raise RuntimeError("private primary detail")
 
-    async def fallback_one(_args):
-        raise ValueError("private fallback detail")
+    async def doctor_only(_args):
+        calls["doctor_only"] += 1
+        raise RuntimeError("private doctor failure")
 
-    async def fallback_two(_args):
+    async def write_fallback(_args):
+        calls["write"] += 1
+        raise RuntimeError("private write failure")
+
+    async def high_risk_fallback(_args):
+        calls["high_risk"] += 1
+        raise RuntimeError("private high risk failure")
+
+    async def safe_fallback(_args):
+        calls["safe"] += 1
         return ToolPayload(
             content="safe answer",
-            evidence=[_evidence_packet(tool_name="fallback_two")],
+            evidence=[_evidence_packet(tool_name="safe_fallback")],
         )
 
-    registry = ToolRegistry()
+    registry = ToolRegistry(request_role="patient")
     registry.register(_spec(
         "primary",
         primary,
         permission="read",
         allowed_roles=("patient",),
-        fallback_tools=("fallback_one", "fallback_two"),
+        fallback_tools=(
+            "doctor_only",
+            "write_fallback",
+            "high_risk_fallback",
+            "safe_fallback",
+        ),
     ))
     registry.register(_spec(
-        "fallback_one",
-        fallback_one,
-        permission="high_risk",
+        "doctor_only",
+        doctor_only,
+        permission="read",
         allowed_roles=("doctor",),
     ))
     registry.register(_spec(
-        "fallback_two",
-        fallback_two,
+        "write_fallback",
+        write_fallback,
+        permission="write",
+        allowed_roles=("patient",),
+    ))
+    registry.register(_spec(
+        "high_risk_fallback",
+        high_risk_fallback,
+        permission="high_risk",
+        allowed_roles=("patient",),
+    ))
+    registry.register(_spec(
+        "safe_fallback",
+        safe_fallback,
         permission="read",
         allowed_roles=None,
     ))
 
     result = await registry.dispatch("primary", {"question": "q"})
 
+    assert calls == {
+        "doctor_only": 0,
+        "write": 0,
+        "high_risk": 0,
+        "safe": 1,
+    }
     assert result.ok is True
     assert [attempt.tool_name for attempt in result.attempt_chain] == [
         "primary",
-        "fallback_one",
-        "fallback_two",
+        "doctor_only",
+        "write_fallback",
+        "high_risk_fallback",
+        "safe_fallback",
     ]
     assert [attempt.status for attempt in result.attempt_chain] == [
         "failed",
-        "failed",
+        "rejected",
+        "rejected",
+        "rejected",
         "evidence",
     ]
     assert [attempt.permission for attempt in result.attempt_chain] == [
         "read",
+        "read",
+        "write",
         "high_risk",
         "read",
     ]
     assert result.attempt_chain[0].allowed_roles == ("patient",)
     assert result.attempt_chain[1].allowed_roles == ("doctor",)
-    assert result.attempt_chain[2].allowed_roles is None
+    assert result.attempt_chain[2].allowed_roles == ("patient",)
+    assert result.attempt_chain[3].allowed_roles == ("patient",)
+    assert result.attempt_chain[4].allowed_roles is None
     assert [attempt.error_code for attempt in result.attempt_chain] == [
         "TOOL_EXECUTION_FAILED",
         "TOOL_EXECUTION_FAILED",
+        "TOOL_EXECUTION_FAILED",
+        "TOOL_EXECUTION_FAILED",
+        None,
+    ]
+    assert [attempt.safety_code for attempt in result.attempt_chain] == [
+        None,
+        "ROLE_ACCESS_DENIED",
+        "ROLE_ACCESS_DENIED",
+        "ROLE_ACCESS_DENIED",
         None,
     ]
     assert "private" not in repr(result.attempt_chain)
@@ -486,7 +609,11 @@ async def test_registry_all_failed_chain_is_explicit_empty_evidence():
         "fallback_one",
         "fallback_two",
     ]
-    assert all(attempt.status == "failed" for attempt in result.attempt_chain)
+    assert [attempt.status for attempt in result.attempt_chain] == [
+        "failed",
+        "failed",
+        "rejected",
+    ]
 
 
 def test_failed_tool_result_never_uses_legacy_unknown_evidence_state():

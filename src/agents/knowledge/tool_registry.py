@@ -20,18 +20,40 @@ from loguru import logger
 
 from src.agents.knowledge.tool_executor import ToolExecutor
 from src.agents.knowledge.tool_specs import (
+    ROLE_ACCESS_DENIED,
     ToolResult,
     ToolSpec,
     build_tool_attempt,
 )
 
 
+_PERMISSION_RANK = {
+    "read": 0,
+    "write": 1,
+    "high_risk": 2,
+}
+
+
 class ToolRegistry:
     """工具注册中心：注册、查询、带降级的统一调度。"""
 
-    def __init__(self, executor: ToolExecutor | None = None):
+    def __init__(
+        self,
+        executor: ToolExecutor | None = None,
+        request_role: str = "patient",
+    ):
         self._specs: dict[str, ToolSpec] = {}
         self._executor = executor or ToolExecutor()
+        self._request_role = request_role
+
+    def _access_denied(self, spec: ToolSpec, reason: str) -> ToolResult:
+        result = ToolResult.failure(
+            tool_name=spec.name,
+            error_type="PermissionDenied",
+            error_message=reason,
+            safety_code=ROLE_ACCESS_DENIED,
+        )
+        return result.with_attempt_chain([build_tool_attempt(spec, result)])
 
     def register(self, spec: ToolSpec) -> None:
         """注册一个工具，重名直接报错（避免静默覆盖）。"""
@@ -51,7 +73,13 @@ class ToolRegistry:
     def list_names(self) -> list[str]:
         return list(self._specs.keys())
 
-    async def dispatch(self, name: str, arguments: dict) -> ToolResult:
+    async def dispatch(
+        self,
+        name: str,
+        arguments: dict,
+        *,
+        request_role: str | None = None,
+    ) -> ToolResult:
         """按工具名调度执行。
 
         流程：
@@ -59,12 +87,18 @@ class ToolRegistry:
         2. 交给 executor 执行（承载超时/重试/异常隔离）
         3. 失败且声明了 fallback_tools → 按白名单降级执行一层
         """
+        role = request_role if request_role is not None else self._request_role
         spec = self._specs.get(name)
         if spec is None:
             return ToolResult.failure(
                 tool_name=name,
                 error_type="UnknownTool",
                 error_message=f"未注册的工具: {name}，不允许调用",
+            )
+        if not spec.visible_to(role):
+            return self._access_denied(
+                spec,
+                f"角色 {role} 无权调用工具 {name}",
             )
 
         result = await self._executor.execute(spec, arguments)
@@ -77,6 +111,29 @@ class ToolRegistry:
             fb_spec = self._specs.get(fb_name)
             if fb_spec is None:
                 logger.warning(f"降级工具 {fb_name} 未注册，跳过")
+                continue
+            if not fb_spec.visible_to(role):
+                denied = self._access_denied(
+                    fb_spec,
+                    f"角色 {role} 无权调用降级工具 {fb_name}",
+                )
+                attempt_chain.extend(denied.attempt_chain)
+                logger.warning(
+                    f"降级工具 {fb_name} 对角色 {role} 不可见，跳过"
+                )
+                continue
+            if _PERMISSION_RANK.get(fb_spec.permission, 99) > _PERMISSION_RANK.get(
+                spec.permission,
+                -1,
+            ):
+                denied = self._access_denied(
+                    fb_spec,
+                    f"工具 {name} 不允许降级到更高权限工具 {fb_name}",
+                )
+                attempt_chain.extend(denied.attempt_chain)
+                logger.warning(
+                    f"工具 {name} 不允许降级到更高权限工具 {fb_name}，跳过"
+                )
                 continue
             logger.info(f"工具 {name} 失败，降级到 {fb_name}")
             fb_result = await self._executor.execute(fb_spec, arguments)
