@@ -151,3 +151,14 @@
 | 最终独立 reviewer | in_progress | 文档提交后审查 `c52de31..HEAD`；Critical/Important 必须为 0 |
 
 范围限制保持不变：不集成 `app/**`，不建设 CI/P5/第二向量库/多 Judge/P4-D，不读取或改写历史私有 trace/log/data，不 push/PR/发布。
+
+## 2026-07-12 `15d439b` 补充收口
+
+| 工作项 | 状态 | 实际验收 |
+| --- | --- | --- |
+| P4-AB claim 绑定加固 | complete | 非低风险 answer 严格确定性渲染；Graph/SQL claim 不提权；focused `444 passed, 1 skipped` |
+| P8 v2 版本化 | complete | 删除运行时 dataset patch；v2 dataset/manifest/fixture 直接驱动 Runner/Gate/Critic/Benchmark，4/4 |
+| fresh 全量验收 | complete | Python 3.11.9；`1001 passed, 4 skipped`；verify、Alembic 往返、Compose、双模式 smoke、扫描均通过 |
+| 最终独立 reviewer | pending | reviewer 平台请求被 429 中断；必须取得 Critical=0、Important=0 后才能完成 Goal |
+
+最终代码验证目标为 `15d439bccb2c6bdf8b30e5a62ffe46cd9198cd3b`；共享工作区外部修改不属于本 Goal，也不得为追求全局 clean 而回滚或误提交。

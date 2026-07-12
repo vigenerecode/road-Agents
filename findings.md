@@ -347,3 +347,12 @@
 - 最终 fresh 验收为 Python 3.11.9、`1034 passed, 6 skipped`、Alembic 隔离往返、Compose 三配置、真实 minimal/standard、P8 4/4、Milvus allowlist/隐私/manifest/diff 全通过。
 - live 尚未配置真实执行，fixture 与 synthetic 数据不构成临床或生产 baseline；未读取、删除或重写历史私有 trace/log/data。
 - 当前共享工作区存在其他并行任务修改。安全做法是按本 Goal hunk 精确暂存和提交，不能为了“git status 干净”回滚、stash、删除或误提交不属于本 Goal 的用户工作。
+
+## 2026-07-12 `15d439b` 补充发现
+
+- ClaimCitation 只与 EvidencePacket 精确相等仍不够：若最终自由文本不绑定 claim，合法引用仍可包装任意医疗结论。当前最保守边界是非低风险答案仅允许确定性 claim renderer 的原字符串输出。
+- 通用 Graph/SQL 记录的列名受查询或模型控制，不能因为出现 `claim_key/claim_value` 就升级为可信 provenance；在专用可验证 adapter 前必须无 claim 并 fail-closed。
+- 版本化评测不能在运行时偷偷修补 dataset，也不能把任意自定义 dataset 硬编码成 v2。dataset name/version/path/size/hash/case_count 必须来自同名 manifest 并在执行前校验。
+- P8 “有来源药物科普”不能用无语义的 `supported=true` 占位 claim；v2 使用明确的虚构药物相互作用风险与专业评估 claim，再由生产 Gate 确定性渲染。
+- 最终 fresh 证据为 Python 3.11.9、`1001 passed, 4 skipped`、Alembic sentinel 往返、Compose 三配置、minimal/standard 生命周期、P8 4/4、Milvus 精确 allowlist 6 文件和隐私/manifest/diff 检查。
+- 子代理平台 429 是当前最终 review 的外部限制，不能把“已安排”写成“已通过”；在 Critical/Important=0 的实际结论返回前，完成状态仍为 pending。

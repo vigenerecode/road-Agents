@@ -140,3 +140,16 @@ P05-H：已完成并提交（`5a5239e`）
 - live 仅验证缺 key/服务/配置的安全退出契约，未配置真实 live 执行。
 - 未获得真实校准与人工抽样证据前，Critic 继续保持 shadow；P4-D 不在本 Goal。
 - 本轮未读取、删除或重写历史私有 trace/log/data；`app/**`、Demo API/前端和面试测试并行工作不属于本 Goal，也未被本 Goal 暂存或提交。
+
+## P6-P8 安全加固补充验收（2026-07-12，`15d439b`）
+
+> 本节覆盖上文 `c52de31..3d4259e`、`1034 passed, 6 skipped` 和旧端口数字；最终实现验证目标为 `15d439bccb2c6bdf8b30e5a62ffe46cd9198cd3b`。
+
+- 非低风险回答现在必须与按 citation 顺序渲染的 `claim_key：claim_value [citation_id]` 原字符串严格相等；前后空白、额外结论、改写、遗漏和逆序均以 `unsupported_claim` fail-closed。Graph/SQL 通用结果不再按字段名提升为可信 claim。
+- P8 使用正式 `drug_safety_demo_v2:2.0.0` dataset/manifest/fixture；Benchmark 直接读取版本化 dataset，不再运行时补 claim 或写临时 calibration dataset。自定义 dataset 的 name/version/path/size/SHA-256/case_count 均从同名 manifest 校验。
+- 全新 detached worktree 与 Python 3.11.9 venv：`verify_local.ps1` 全 PASS；全量 `pytest` 为 `1001 passed, 4 skipped in 77.34s`，同时通过 pip check、`import src.main`、compileall、6 个 PowerShell parser、P8 4/4、Compose default/files/graph、Milvus/危险脚本残留和 `git diff --check`。
+- Alembic 独立 PostgreSQL：旧 head `56b80cf07752` 插入 sentinel 后 `upgrade head -> downgrade -1 -> upgrade head`；revision、列名、comment 与原值三阶段通过，端口、容器、网络和临时 bind data 均清理。
+- minimal `18384` 与 standard `18385` 均完成 start/smoke/P8/stop；standard PostgreSQL `15433`、Redis `16380` ready，Redis UI `18002`；停止后四端口与专属 Compose project 均释放。
+- Milvus allowlist 精确为 6 个 migration/兼容拒绝/测试文件，运行时违规 0；P8 v2 产物无敏感 JSON key、DSN、本机用户路径、traceback、secret/canary。live 缺 key 实跑返回 exit 20 与 `live_demo_skipped:model_key_missing`。
+
+限制保持不变：fixture/synthetic 不代表真实临床或模型质量；Critic 保持 shadow，P4-D 不在范围；共享主工作区仍含其他任务修改，本 Goal 不回滚、不暂存、不提交这些修改。

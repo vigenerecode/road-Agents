@@ -280,3 +280,14 @@
 - live 未配置真实模型执行；fixture/synthetic calibration 不是生产或临床 baseline，Critic 继续 shadow，`enforcement_eligible=false`。
 - 未读取、删除或重写历史私有 trace/log/data。
 - 工作区同时存在 `app/**`、Demo API/前端、面试测试等并行外部修改；本 Goal 不回滚、不暂存、不提交这些内容，因此最终只保证本 Goal 自有提交边界清晰，不能擅自把整个共享工作区清空。
+
+## 2026-07-12 `15d439b` 补充执行记录
+
+- 独立 reviewer 复现并推动关闭三类缺口：任意医疗结论可包装合法 ClaimCitation、Graph/SQL 别名可伪造 claim、P8 运行时修改 v1 dataset。追加修复提交为 `15d439b Bind demo outputs to versioned evidence`。
+- 严格 TDD：外层空白 answer 为 3 个 RED；测试 helper 覆盖显式 canary、v2 trace ignore/LF 为 3 个 RED；manifest v1 版本错标与篡改 hash 各为 RED，全部转 GREEN。
+- 当前工作区 focused：claim/P8 `444 passed, 1 skipped`；Benchmark/Critic/P0.5 扩展回归 `385 passed`。
+- fresh detached worktree `15d439bccb2c6bdf8b30e5a62ffe46cd9198cd3b`：全新 Python 3.11.9 venv，`verify_local.ps1` 全 PASS，`1001 passed, 4 skipped in 77.34s`。
+- Alembic 独立 PostgreSQL sentinel 完成 `upgrade 56b80cf07752 -> head -> downgrade -1 -> head`；数据、comment、列名与 revision 保持正确，临时资源清理。
+- minimal `18384` 和 standard `18385` 实跑 smoke/P8/stop；standard PostgreSQL `15433`、Redis `16380` ready；所有验收端口和 Compose project 已释放。
+- P8 v2 fixture 4/4；live 缺 key 实跑 exit 20；Milvus 精确 allowlist 6 文件、运行时违规 0；fixture 敏感键/DSN/路径/异常/secret 扫描 0。
+- 最终只读 reviewer 的平台请求连续遭遇 429；尚未获得最终 Critical/Important=0 结论，因此 Goal 暂不标记 complete。
