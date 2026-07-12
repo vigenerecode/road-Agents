@@ -154,9 +154,9 @@ async def test_fixture_calls_runner_registry_critic_and_benchmark_once_per_contr
         counts["runner"] += 1
         return await real_run(self, question)
 
-    async def counted_dispatch(self, name, arguments):
+    async def counted_dispatch(self, name, arguments, **kwargs):
         counts["dispatch"] += 1
-        return await real_dispatch(self, name, arguments)
+        return await real_dispatch(self, name, arguments, **kwargs)
 
     async def counted_review(self, request):
         counts["critic"] += 1

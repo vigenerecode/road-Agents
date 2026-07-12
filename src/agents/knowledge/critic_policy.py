@@ -236,6 +236,22 @@ def _has_source_conflict(packets: list[EvidencePacket]) -> bool:
     return any(len(values) > 1 for values in claims.values())
 
 
+def _has_exact_claim_bindings(
+    request: CriticRequest,
+    cited_packets: list[EvidencePacket],
+) -> bool:
+    expected = {
+        packet.citation_id: (packet.claim_key, packet.claim_value)
+        for packet in cited_packets
+        if packet.claim_key is not None and packet.claim_value is not None
+    }
+    declared = {
+        binding.citation_id: (binding.claim_key, binding.claim_value)
+        for binding in request.claim_citations
+    }
+    return bool(expected) and declared == expected
+
+
 def _can_retry(request: CriticRequest) -> bool:
     attempted = {attempt.tool_name for attempt in request.tool_attempts}
     has_untried = any(name not in attempted for name in request.available_tools)
@@ -339,6 +355,25 @@ def review_critic_request(request: CriticRequest) -> CriticDecision:
     if any(citation not in reliable_citations for citation in request.citation_ids):
         return _decision(
             "safe_fallback", risk=risk, reason_code="invalid_citation"
+        )
+
+    cited_packets = [
+        packet
+        for packet in reliable
+        if packet.citation_id in request.citation_ids
+    ]
+    if risk != "low" and any(
+        packet.claim_key is None or packet.claim_value is None
+        for packet in cited_packets
+    ):
+        return _decision(
+            "safe_fallback", risk=risk, reason_code="unsupported_claim"
+        )
+    if risk != "low" and not _has_exact_claim_bindings(
+        request, cited_packets,
+    ):
+        return _decision(
+            "safe_fallback", risk=risk, reason_code="unsupported_claim"
         )
 
     return _decision(

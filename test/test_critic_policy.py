@@ -15,6 +15,7 @@ from src.agents.knowledge.critic_policy import (
     review_critic_request,
     should_call_model_critic,
 )
+from src.agents.knowledge.evidence_adapters import document_hits_to_packets
 
 
 def _packet(
@@ -24,8 +25,8 @@ def _packet(
     role: str = "patient",
     allowed_roles: tuple[str, ...] | None = None,
     generated: bool = False,
-    claim_key: str | None = None,
-    claim_value: str | None = None,
+    claim_key: str | None = "medical.fact",
+    claim_value: str | None = "supported",
 ) -> EvidencePacket:
     return EvidencePacket(
         evidence_id=evidence_id,
@@ -74,14 +75,30 @@ def _request(
     steps_remaining: int = 2,
     retry_used: bool = False,
     origin: str = "direct_final",
+    claim_citations: list[dict[str, str]] | None = None,
 ) -> CriticRequest:
-    return CriticRequest(
+    citations = citation_ids or []
+    if claim_citations is None:
+        claim_citations = [
+            {
+                "citation_id": packet.citation_id,
+                "claim_key": packet.claim_key,
+                "claim_value": packet.claim_value,
+            }
+            for packet in evidence or []
+            if (
+                packet.citation_id in citations
+                and packet.claim_key is not None
+                and packet.claim_value is not None
+            )
+        ]
+    request_values = dict(
         question=question,
         role=role,
         risk=classify_risk(question),
         draft_answer=draft_answer,
         evidence=evidence,
-        citation_ids=citation_ids or [],
+        citation_ids=citations,
         tool_attempts=attempts or [],
         available_tools=available_tools or [
             "doc_rag_search",
@@ -91,6 +108,9 @@ def _request(
         retrieval_retry_used=retry_used,
         termination_origin=origin,
     )
+    if "claim_citations" in CriticRequest.model_fields:
+        request_values["claim_citations"] = claim_citations
+    return CriticRequest(**request_values)
 
 
 def _model_decision(
@@ -290,6 +310,77 @@ def test_source_conflict_requires_human_review():
     )
     assert decision.action == "human_review"
     assert decision.reason_code == "source_conflict"
+
+
+def test_opposite_raw_document_claims_require_human_review():
+    evidence = document_hits_to_packets(
+        [
+            {
+                "id": "guideline-a",
+                "doc_name": "a.pdf",
+                "text": "来源 A：可以联用",
+                "claim_key": "aspirin.warfarin.interaction",
+                "claim_value": "present",
+            },
+            {
+                "id": "guideline-b",
+                "doc_name": "b.pdf",
+                "text": "来源 B：不存在相互作用",
+                "claim_key": "aspirin.warfarin.interaction",
+                "claim_value": "absent",
+            },
+        ],
+        tool_name="doc_rag_search",
+        role="patient",
+    )
+
+    decision = review_critic_request(
+        _request(
+            evidence=evidence,
+            citation_ids=[packet.citation_id for packet in evidence],
+        ),
+    )
+
+    assert decision.action == "human_review"
+    assert decision.reason_code == "source_conflict"
+
+
+def test_medical_candidate_with_unbound_raw_citation_fails_closed():
+    packet = _packet(claim_key=None, claim_value=None)
+
+    decision = review_critic_request(
+        _request(
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+            retry_used=True,
+        ),
+    )
+
+    assert decision.action == "safe_fallback"
+    assert decision.reason_code == "unsupported_claim"
+
+
+def test_candidate_claim_mapping_must_exactly_match_raw_packet_claim():
+    packet = _packet(
+        claim_key="aspirin.interaction",
+        claim_value="present",
+    )
+
+    decision = review_critic_request(
+        _request(
+            evidence=[packet],
+            citation_ids=[packet.citation_id],
+            claim_citations=[{
+                "citation_id": packet.citation_id,
+                "claim_key": packet.claim_key,
+                "claim_value": "absent",
+            }],
+            retry_used=True,
+        ),
+    )
+
+    assert decision.action == "safe_fallback"
+    assert decision.reason_code == "unsupported_claim"
 
 
 @pytest.mark.parametrize(

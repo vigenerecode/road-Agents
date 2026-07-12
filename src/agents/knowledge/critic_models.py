@@ -322,6 +322,21 @@ class EvidencePacket(_StrictContract):
         return self
 
 
+class ClaimCitation(_StrictContract):
+    """候选回答声明的 claim 到可信 citation 的精确绑定。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    citation_id: str
+    claim_key: str
+    claim_value: str
+
+    @field_validator("citation_id", "claim_key", "claim_value")
+    @classmethod
+    def _validate_required_text(cls, value: str, info) -> str:
+        return _require_non_blank(value, info.field_name)
+
+
 class ToolAttempt(_StrictContract):
     """一次工具调用的安全摘要，不携带原始参数、内容或异常。"""
 
@@ -369,6 +384,7 @@ class CriticRequest(_StrictContract):
     draft_answer: str
     evidence: list[EvidencePacket] | None = None
     citation_ids: list[str]
+    claim_citations: list[ClaimCitation] = Field(default_factory=list)
     tool_attempts: list[ToolAttempt]
     available_tools: list[str]
     steps_remaining: int = Field(ge=0)
@@ -397,7 +413,12 @@ class CriticRequest(_StrictContract):
     ) -> object:
         return None if value is None else _FrozenList(value)
 
-    @field_validator("citation_ids", "tool_attempts", "available_tools")
+    @field_validator(
+        "citation_ids",
+        "claim_citations",
+        "tool_attempts",
+        "available_tools",
+    )
     @classmethod
     def _freeze_collection(cls, value: list[object]) -> object:
         return _FrozenList(value)
@@ -405,6 +426,7 @@ class CriticRequest(_StrictContract):
     @field_serializer(
         "evidence",
         "citation_ids",
+        "claim_citations",
         "tool_attempts",
         "available_tools",
     )
@@ -413,6 +435,21 @@ class CriticRequest(_StrictContract):
 
     @model_validator(mode="after")
     def _validate_packet_ids(self, info: ValidationInfo) -> "CriticRequest":
+        binding_citations = [
+            binding.citation_id for binding in self.claim_citations
+        ]
+        if len(binding_citations) != len(set(binding_citations)):
+            raise ValueError(
+                "claim_citations must not contain duplicate citation_id values"
+            )
+        if any(
+            citation_id not in self.citation_ids
+            for citation_id in binding_citations
+        ):
+            raise ValueError(
+                "claim_citations must reference declared citation_ids"
+            )
+
         if self.evidence is None:
             return self
 
@@ -523,6 +560,7 @@ def is_canonical_critic_unavailable_decision(
 
 
 __all__ = [
+    "ClaimCitation",
     "CriticDecision",
     "CriticReasonCode",
     "CriticRequest",

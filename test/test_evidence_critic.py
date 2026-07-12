@@ -62,12 +62,21 @@ def _tool_call(name: str) -> str:
 
 
 def _final(answer: str, sources: list[str] | None = None) -> str:
+    normalized_sources = sources or []
     return json.dumps(
         {
             "thought": "回答",
             "action": "final_answer",
             "answer": answer,
-            "sources": sources or [],
+            "sources": normalized_sources,
+            "claims": [
+                {
+                    "citation_id": citation_id,
+                    "claim_key": "medical.fact",
+                    "claim_value": "supported",
+                }
+                for citation_id in normalized_sources
+            ],
         },
         ensure_ascii=False,
     )
@@ -96,6 +105,8 @@ def _registry() -> ToolRegistry:
                         tool_permission="read",
                         allowed_roles=None,
                     ),
+                    claim_key="medical.fact",
+                    claim_value="supported",
                 )
             ],
         )

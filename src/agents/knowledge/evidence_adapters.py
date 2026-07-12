@@ -229,6 +229,19 @@ def _score(hit: Mapping[str, Any]) -> float | None:
     return min(1.0, max(0.0, value))
 
 
+def _claim_from_mapping(
+    value: Mapping[str, Any],
+) -> tuple[str | None, str | None]:
+    """只接受原始结构显式提供的标量 claim，不从正文或模型回答推断。"""
+    claim_key = value.get("claim_key")
+    claim_value = value.get("claim_value")
+    if not isinstance(claim_key, str) or not claim_key.strip():
+        return None, None
+    if not isinstance(claim_value, str) or not claim_value.strip():
+        return None, None
+    return claim_key.strip(), claim_value.strip()
+
+
 def document_hits_to_packets(
     hits: list[dict],
     *,
@@ -260,6 +273,7 @@ def document_hits_to_packets(
         if evidence_id in seen:
             continue
         seen.add(evidence_id)
+        claim_key, claim_value = _claim_from_mapping(hit)
         packets.append(EvidencePacket(
             evidence_id=evidence_id,
             source_id=source_id,
@@ -275,6 +289,8 @@ def document_hits_to_packets(
                 allowed_roles=allowed_roles,
             ),
             metadata=metadata,
+            claim_key=claim_key,
+            claim_value=claim_value,
             generated_by_llm=False,
         ))
     return packets
@@ -289,27 +305,49 @@ def _records_to_packets(
     source_label: str,
     permission: ToolPermission,
     allowed_roles: tuple[str, ...] | None,
+    preserve_llm_provenance: bool = False,
 ) -> list[EvidencePacket]:
     packets: list[EvidencePacket] = []
     seen: set[str] = set()
     for record in records:
+        generated_by_llm = (
+            preserve_llm_provenance
+            and record.get("_generated_by_llm") is True
+        )
+        raw_content = (
+            {
+                key: value
+                for key, value in record.items()
+                if key != "_generated_by_llm"
+            }
+            if preserve_llm_provenance
+            else record
+        )
         try:
-            content = _json_safe(record)
+            content = _json_safe(raw_content)
         except _UnsupportedEvidenceValue:
             continue
         if not isinstance(content, (dict, list)) or not content:
             continue
-        evidence_id, source_id, citation_id = _packet_ids(source_type, content)
+        packet_source_type = "generated" if generated_by_llm else source_type
+        evidence_id, source_id, citation_id = _packet_ids(
+            packet_source_type, content,
+        )
         if evidence_id in seen:
             continue
         seen.add(evidence_id)
+        claim_key, claim_value = _claim_from_mapping(raw_content)
         packets.append(EvidencePacket(
             evidence_id=evidence_id,
             source_id=source_id,
             citation_id=citation_id,
             tool_name=tool_name,
-            source_type=source_type,
-            source_label=source_label,
+            source_type=packet_source_type,
+            source_label=(
+                "基于模型提取的规则结果"
+                if generated_by_llm
+                else source_label
+            ),
             content=content,
             access_context=EvidenceAccessContext(
                 request_role=role,
@@ -317,7 +355,9 @@ def _records_to_packets(
                 allowed_roles=allowed_roles,
             ),
             metadata={},
-            generated_by_llm=False,
+            claim_key=claim_key,
+            claim_value=claim_value,
+            generated_by_llm=generated_by_llm,
         ))
     return packets
 
@@ -375,6 +415,7 @@ def rule_findings_to_packets(
         source_label="确定性规则命中",
         permission=permission,
         allowed_roles=allowed_roles,
+        preserve_llm_provenance=True,
     )
 
 

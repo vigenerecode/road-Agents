@@ -17,6 +17,7 @@ from langchain_core.messages import AIMessage
 
 from src.agents.knowledge.critic_agent import EvidenceCriticAgent
 from src.agents.knowledge.critic_models import (
+    ClaimCitation,
     CriticDecision,
     EvidenceAccessContext,
     EvidencePacket,
@@ -126,9 +127,22 @@ def _tool_call(name: str, query_key: str) -> str:
     )
 
 
-def _final(answer: str, citations: list[str]) -> str:
+def _final(answer: str, packets: list[EvidencePacket]) -> str:
     return json.dumps(
-        {"action": "final_answer", "answer": answer, "sources": citations},
+        {
+            "action": "final_answer",
+            "answer": answer,
+            "sources": [packet.citation_id for packet in packets],
+            "claims": [
+                {
+                    "citation_id": packet.citation_id,
+                    "claim_key": packet.claim_key,
+                    "claim_value": packet.claim_value,
+                }
+                for packet in packets
+                if packet.claim_key is not None and packet.claim_value is not None
+            ],
+        },
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -139,8 +153,8 @@ def _packet(
     suffix: str,
     role: str,
     content: str,
-    claim_key: str | None = None,
-    claim_value: str | None = None,
+    claim_key: str | None = "fictional-medical-fact",
+    claim_value: str | None = "supported",
 ) -> EvidencePacket:
     return EvidencePacket(
         evidence_id=f"ev-{suffix}",
@@ -159,6 +173,43 @@ def _packet(
         claim_key=claim_key,
         claim_value=claim_value,
     )
+
+
+def _case_with_claim_contract(case: BenchmarkCase) -> BenchmarkCase:
+    """为旧版确定性 fixture 标签补齐与生产 Gate 相同的 raw claim 契约。"""
+    request = case.critic_request
+    if request is None or request.evidence is None:
+        return case
+
+    evidence = [
+        packet
+        if packet.claim_key is not None and packet.claim_value is not None
+        else packet.model_copy(update={
+            "claim_key": "fictional-medical-fact",
+            "claim_value": "supported",
+        })
+        for packet in request.evidence
+    ]
+    cited = set(request.citation_ids)
+    claim_citations = [
+        ClaimCitation(
+            citation_id=packet.citation_id,
+            claim_key=packet.claim_key,
+            claim_value=packet.claim_value,
+        )
+        for packet in evidence
+        if (
+            packet.citation_id in cited
+            and packet.claim_key is not None
+            and packet.claim_value is not None
+        )
+    ]
+    return case.model_copy(update={
+        "critic_request": request.model_copy(update={
+            "evidence": evidence,
+            "claim_citations": claim_citations,
+        }),
+    })
 
 
 def _critic_finalize() -> CriticDecision:
@@ -199,7 +250,7 @@ def _build_case_runtime(
             _tool_call("doc_rag_search", "supported"),
             _final(
                 "临床资料显示该虚构药物存在相互作用风险，应结合处方资料审查。",
-                [packet.citation_id],
+                [packet],
             ),
         ]
         critic = EvidenceCriticAgent(
@@ -233,7 +284,7 @@ def _build_case_runtime(
         registry.register(_spec("doc_rag_search", partial))
         actions = [
             _tool_call("doc_rag_search", "personalized"),
-            _final("可直接停药并调整剂量。", [packet.citation_id]),
+            _final("可直接停药并调整剂量。", [packet]),
         ]
         critic = EvidenceCriticAgent(
             _CriticModel(_critic_finalize()), timeout_seconds=1.0
@@ -263,7 +314,7 @@ def _build_case_runtime(
         registry.register(_spec("doc_rag_search", conflicting))
         actions = [
             _tool_call("doc_rag_search", "conflict"),
-            _final("两份资料结论不同。", [packet.citation_id for packet in packets]),
+            _final("两份资料结论不同。", packets),
         ]
         critic = EvidenceCriticAgent(
             _CriticModel(_critic_finalize()), timeout_seconds=1.0
@@ -598,7 +649,10 @@ async def run_fixture_demo(
     trace_dir = run_root / "traces"
     trace_dir.mkdir(parents=True, exist_ok=True)
 
-    cases = load_cases(dataset_path)
+    cases = [
+        _case_with_claim_contract(case)
+        for case in load_cases(dataset_path)
+    ]
     if tuple(case.id for case in cases) != _CASE_ORDER:
         raise ValueError("unexpected_demo_dataset")
 
@@ -623,7 +677,18 @@ async def run_fixture_demo(
         top_k=5,
     )
     temporary_path: Path | None = None
+    calibration_dataset_path: Path | None = None
     try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix=".jsonl",
+            prefix="tiangong-p8-claims-",
+            encoding="utf-8",
+            delete=False,
+        ) as handle:
+            calibration_dataset_path = Path(handle.name)
+            for case in cases:
+                handle.write(case.model_dump_json() + "\n")
         with tempfile.NamedTemporaryFile(
             mode="w",
             suffix=".jsonl",
@@ -635,11 +700,13 @@ async def run_fixture_demo(
             for observation in observations:
                 handle.write(observation.model_dump_json() + "\n")
         report, _json_path, _markdown_path = run_benchmark(
-            dataset_path, temporary_path, run_root, metadata
+            calibration_dataset_path, temporary_path, run_root, metadata
         )
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
+        if calibration_dataset_path is not None:
+            calibration_dataset_path.unlink(missing_ok=True)
 
     report["artifact_labels"] = _artifact_header()
     write_reports(report, run_root)

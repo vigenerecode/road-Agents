@@ -3,6 +3,8 @@
 from __future__ import annotations
 import asyncio
 import json
+import re
+import unicodedata
 from loguru import logger
 from langchain_core.messages import SystemMessage
 from langchain_core.language_models import BaseChatModel
@@ -40,6 +42,40 @@ async def _parse_prescription(question: str, llm: BaseChatModel) -> dict:
             type(e).__name__,
         )
         return {"drugs": [], "patient_info": {"allergies": [], "diseases": []}}
+
+
+def _normalized_confirmation_text(value: object) -> str:
+    return re.sub(
+        r"\s+",
+        "",
+        unicodedata.normalize("NFKC", str(value)).casefold(),
+    )
+
+
+def _prescription_values_confirmed(question: str, prescription: dict) -> bool:
+    """只信任能在用户原文中确定性找到的 LLM 提取标量。"""
+    normalized_question = _normalized_confirmation_text(question)
+    extracted_values: list[object] = []
+
+    def collect(value: object) -> None:
+        if value is None or isinstance(value, bool):
+            return
+        if isinstance(value, dict):
+            for item in value.values():
+                collect(item)
+            return
+        if isinstance(value, list):
+            for item in value:
+                collect(item)
+            return
+        if isinstance(value, (str, int, float)) and str(value).strip():
+            extracted_values.append(value)
+
+    collect(prescription)
+    return bool(extracted_values) and all(
+        _normalized_confirmation_text(value) in normalized_question
+        for value in extracted_values
+    )
 
 
 async def _check_dosage(
@@ -120,6 +156,8 @@ async def _check_allergy(
                 "rule_type": "allergy_exact_match",
                 "drug": drug,
                 "allergy": drug,
+                "claim_key": f"prescription.allergy:{drug}:{drug}",
+                "claim_value": "exact_match",
             })
             continue
         for allergy in allergies:
@@ -129,6 +167,8 @@ async def _check_allergy(
                     "rule_type": "allergy_name_match",
                     "drug": drug,
                     "allergy": allergy,
+                    "claim_key": f"prescription.allergy:{drug}:{allergy}",
+                    "claim_value": "name_match",
                 })
                 break
 
@@ -194,6 +234,8 @@ async def _check_duplicate(drug_list: list[dict]) -> dict:
                 "rule_type": "duplicate_medication",
                 "drug": drug,
                 "count": len(items),
+                "claim_key": f"prescription.duplicate:{drug}",
+                "claim_value": str(len(items)),
             }
             for drug, items in duplicates.items()
         ],
@@ -228,6 +270,13 @@ async def review_prescription_with_evidence(
             content="未能从您的描述中识别出具体药品信息，请提供药品名称、剂量等详细信息。",
             evidence=[],
             safety_code="PRESCRIPTION_PARSE_FAILED",
+        )
+
+    if not _prescription_values_confirmed(question, prescription):
+        return ToolPayload(
+            content=INSUFFICIENT_EVIDENCE_MESSAGE,
+            evidence=[],
+            safety_code="PRESCRIPTION_INPUT_UNCONFIRMED",
         )
 
     drug_names = [d["name"] for d in drugs if d.get("name")]
@@ -286,8 +335,13 @@ async def review_prescription_with_evidence(
             permission="high_risk",
             allowed_roles=PRESCRIPTION_ROLES,
         ))
+        rule_findings = [
+            {**finding, "_generated_by_llm": True}
+            for finding in result.get("_rule_findings", [])
+            if isinstance(finding, dict)
+        ]
         evidence.extend(rule_findings_to_packets(
-            result.get("_rule_findings", []),
+            rule_findings,
             tool_name="prescription_review",
             role=role,
             permission="high_risk",
@@ -295,7 +349,12 @@ async def review_prescription_with_evidence(
         ))
 
     evidence = list({packet.evidence_id: packet for packet in evidence}.values())
-    if not evidence:
+    reliable_evidence = [
+        packet
+        for packet in evidence
+        if not packet.generated_by_llm and packet.source_type != "generated"
+    ]
+    if not reliable_evidence:
         return ToolPayload(
             content=INSUFFICIENT_EVIDENCE_MESSAGE,
             evidence=[],

@@ -24,6 +24,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from src.agents.knowledge.critic_agent import CriticInvocation
 from src.agents.knowledge.critic_models import (
+    ClaimCitation,
     CriticDecision,
     CriticRequest,
     EvidencePacket,
@@ -226,6 +227,7 @@ class ReActToolRunner:
                     question=question,
                     draft_answer=answer,
                     citation_ids=action.get("sources"),
+                    claim_citations=action.get("claims"),
                     evidence=evidence,
                     tool_attempts=state.tool_attempts,
                     steps_remaining=self.max_steps - step,
@@ -353,7 +355,11 @@ class ReActToolRunner:
                 if state.gate_retrieval_pending:
                     state.gate_retrieval_pending = False
                     state.supplemental_retrieval_count += 1
-                result = await self.registry.dispatch(tool_name, arguments)
+                result = await self.registry.dispatch(
+                    tool_name,
+                    arguments,
+                    request_role=self.role,
+                )
                 self._collect_tool_result(state, result)
                 self.tracer.record(
                     node="tool_call",
@@ -469,6 +475,7 @@ class ReActToolRunner:
         tool_attempts: list[ToolAttempt],
         steps_remaining: int,
         retrieval_retry_used: bool,
+        claim_citations: object = None,
     ) -> CriticDecision:
         """P8 可复用的 force-summary 接口；生产 max-step 不调用 LLM。"""
         return self._review_candidate(
@@ -480,6 +487,7 @@ class ReActToolRunner:
             steps_remaining=steps_remaining,
             retrieval_retry_used=retrieval_retry_used,
             termination_origin="force_summary",
+            claim_citations=claim_citations,
         )
 
     def _review_candidate(
@@ -493,6 +501,7 @@ class ReActToolRunner:
         steps_remaining: int,
         retrieval_retry_used: bool,
         termination_origin: str,
+        claim_citations: object = None,
     ) -> CriticDecision:
         request = self._build_critic_request(
             question=question,
@@ -503,6 +512,7 @@ class ReActToolRunner:
             steps_remaining=steps_remaining,
             retrieval_retry_used=retrieval_retry_used,
             termination_origin=termination_origin,
+            claim_citations=claim_citations,
         )
         return review_critic_request(request)
 
@@ -517,8 +527,10 @@ class ReActToolRunner:
         steps_remaining: int,
         retrieval_retry_used: bool,
         termination_origin: str,
+        claim_citations: object = None,
     ) -> CriticRequest:
         normalized_citations = self._normalize_citations(citation_ids)
+        normalized_claims = self._normalize_claim_citations(claim_citations)
         return CriticRequest(
             question=question.strip() or "UNSPECIFIED_MEDICAL_REQUEST",
             role=self.role,
@@ -526,6 +538,7 @@ class ReActToolRunner:
             draft_answer=draft_answer.strip() or INSUFFICIENT_EVIDENCE_MESSAGE,
             evidence=evidence,
             citation_ids=normalized_citations,
+            claim_citations=normalized_claims,
             tool_attempts=list(tool_attempts),
             available_tools=self._visible_tool_names(),
             steps_remaining=max(0, steps_remaining),
@@ -619,7 +632,11 @@ class ReActToolRunner:
         prior_evidence_ids = set(state.packets_by_evidence_id)
         prior_citation_ids = set(state.packets_by_citation_id)
         state.supplemental_retrieval_count += 1
-        result = await self.registry.dispatch(tool_name, arguments)
+        result = await self.registry.dispatch(
+            tool_name,
+            arguments,
+            request_role=self.role,
+        )
         self._collect_tool_result(state, result)
         self.tracer.record(
             node="tool_call",
@@ -673,6 +690,7 @@ class ReActToolRunner:
             question=question,
             draft_answer=answer,
             citation_ids=normalized_sources,
+            claim_citations=final_action.get("claims"),
             evidence=evidence,
             tool_attempts=state.tool_attempts,
             steps_remaining=max(0, self.max_steps - state.step),
@@ -788,6 +806,33 @@ class ReActToolRunner:
             return [_INVALID_CITATION_SENTINEL]
         return citations
 
+    @staticmethod
+    def _normalize_claim_citations(value: object) -> list[ClaimCitation]:
+        if not isinstance(value, list):
+            return []
+        bindings: list[ClaimCitation] = []
+        for item in value:
+            if not isinstance(item, dict) or set(item) != {
+                "citation_id",
+                "claim_key",
+                "claim_value",
+            }:
+                return []
+            if any(
+                not isinstance(item[field], str) or not item[field].strip()
+                for field in ("citation_id", "claim_key", "claim_value")
+            ):
+                return []
+            bindings.append(ClaimCitation(
+                citation_id=item["citation_id"].strip(),
+                claim_key=item["claim_key"].strip(),
+                claim_value=item["claim_value"].strip(),
+            ))
+        citation_ids = [binding.citation_id for binding in bindings]
+        if len(citation_ids) != len(set(citation_ids)):
+            return []
+        return bindings
+
     def _visible_tool_names(self) -> list[str]:
         return list(dict.fromkeys(
             spec.name
@@ -830,13 +875,31 @@ class ReActToolRunner:
             code = normalize_tool_error_code(result.error_type)
             return f"工具调用失败（{code}）"
         content = str(result.content)
+        citable_packets = [
+            packet
+            for packet in result.evidence or []
+            if not packet.generated_by_llm and packet.source_type != "generated"
+        ]
         citations = [
             f"{packet.citation_id}:{packet.source_type}"
-            for packet in result.evidence or []
+            for packet in citable_packets
         ]
         if not citations:
             return content
-        return f"{content}\n可引用证据: {', '.join(citations)}"
+        claims = [
+            {
+                "citation_id": packet.citation_id,
+                "claim_key": packet.claim_key,
+                "claim_value": packet.claim_value,
+            }
+            for packet in citable_packets
+            if packet.claim_key is not None and packet.claim_value is not None
+        ]
+        claim_hint = json.dumps(claims, ensure_ascii=False, separators=(",", ":"))
+        return (
+            f"{content}\n可引用证据: {', '.join(citations)}"
+            f"\n可信 claim 映射（逐字复制）: {claim_hint}"
+        )
 
     def _record_gate(self, decision: CriticDecision) -> None:
         status = {

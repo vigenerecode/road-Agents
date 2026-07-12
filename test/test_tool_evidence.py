@@ -274,6 +274,47 @@ def test_graph_and_sql_adapters_are_canonical_json_safe_and_deduplicated():
     assert "query" not in sql_packets[0].metadata
 
 
+def test_production_adapters_bind_explicit_raw_claims():
+    adapters = _adapters()
+    claim = {"claim_key": "aspirin.interaction", "claim_value": "present"}
+
+    packets = [
+        adapters.document_hits_to_packets(
+            [_doc_hit(id="claim-doc", **claim)],
+            tool_name="doc_rag_search",
+            role="patient",
+        )[0],
+        adapters.graph_records_to_packets(
+            [{"relation": "INTERACTS_WITH", **claim}],
+            tool_name="graph_rag_search",
+            role="patient",
+        )[0],
+        adapters.sql_rows_to_packets(
+            [{"drug": "阿司匹林", **claim}],
+            tool_name="nl2sql_query",
+            role="operator",
+            allowed_roles=OPERATION_ROLES,
+        )[0],
+        adapters.rule_findings_to_packets(
+            [{"rule_type": "interaction", **claim}],
+            tool_name="prescription_review",
+            role="doctor",
+            permission="high_risk",
+            allowed_roles=PRESCRIPTION_ROLES,
+        )[0],
+    ]
+
+    assert {
+        (packet.source_type, packet.claim_key, packet.claim_value)
+        for packet in packets
+    } == {
+        ("document", "aspirin.interaction", "present"),
+        ("graph", "aspirin.interaction", "present"),
+        ("sql", "aspirin.interaction", "present"),
+        ("rule", "aspirin.interaction", "present"),
+    }
+
+
 def test_rule_adapter_is_stable_and_only_uses_deterministic_findings():
     adapters = _adapters()
     finding = {
@@ -293,6 +334,27 @@ def test_rule_adapter_is_stable_and_only_uses_deterministic_findings():
     assert packets[0].source_type == "rule"
     assert packets[0].access_context.tool_permission == "high_risk"
     assert packets[0].access_context.allowed_roles == PRESCRIPTION_ROLES
+
+
+def test_rule_adapter_preserves_llm_derived_provenance():
+    adapters = _adapters()
+
+    packet = adapters.rule_findings_to_packets(
+        [{
+            "rule_type": "duplicate_medication",
+            "drug": "虚构药品",
+            "count": 2,
+            "_generated_by_llm": True,
+        }],
+        tool_name="prescription_review",
+        role="doctor",
+        permission="high_risk",
+        allowed_roles=PRESCRIPTION_ROLES,
+    )[0]
+
+    assert packet.generated_by_llm is True
+    assert packet.source_type == "generated"
+    assert "_generated_by_llm" not in packet.content
 
 
 def test_adapters_skip_opaque_identity_and_record_values():
@@ -626,7 +688,7 @@ async def test_prescription_packets_only_use_raw_hits_conflicts_and_rules(monkey
     llm = StaticLLM("处方生成报告")
 
     payload = await prescription_review.review_prescription_with_evidence(
-        question="处方问题",
+        question="布洛芬 100mg，患者对布洛芬过敏",
         llm=llm,
         embedding_model=object(),
         vector_store=object(),
@@ -637,9 +699,13 @@ async def test_prescription_packets_only_use_raw_hits_conflicts_and_rules(monkey
     assert {packet.source_type for packet in payload.evidence} == {
         "document",
         "graph",
-        "rule",
+        "generated",
     }
-    assert all(packet.generated_by_llm is False for packet in payload.evidence)
+    generated_packets = [
+        packet for packet in payload.evidence if packet.generated_by_llm
+    ]
+    assert len(generated_packets) == 2
+    assert all(packet.source_type == "generated" for packet in generated_packets)
     assert all(
         packet.access_context.tool_permission == "high_risk"
         for packet in payload.evidence
@@ -653,6 +719,98 @@ async def test_prescription_packets_only_use_raw_hits_conflicts_and_rules(monkey
     assert "RAW_INTERACTION_SENTINEL" not in prompt
     assert "RAW_ALLERGY_SENTINEL" not in prompt
     assert r"C:\secret" not in prompt
+
+
+async def test_prescription_generated_rules_cannot_replace_raw_evidence(
+    monkeypatch,
+):
+    async def parsed(*_args, **_kwargs):
+        return {
+            "drugs": [
+                {"name": "布洛芬", "dosage": "100mg"},
+                {"name": "布洛芬", "dosage": "100mg"},
+            ],
+            "patient_info": {"allergies": ["布洛芬"]},
+        }
+
+    async def no_raw_evidence(*_args, **_kwargs):
+        return {"type": "check", "result": "none"}
+
+    async def allergy(*_args, **_kwargs):
+        return {
+            "type": "allergy",
+            "_rule_findings": [
+                {"rule_type": "allergy_exact_match", "drug": "布洛芬"}
+            ],
+        }
+
+    async def duplicate(*_args, **_kwargs):
+        return {
+            "type": "duplicate",
+            "_rule_findings": [
+                {"rule_type": "duplicate_medication", "drug": "布洛芬"}
+            ],
+        }
+
+    monkeypatch.setattr(prescription_review, "_parse_prescription", parsed)
+    monkeypatch.setattr(
+        prescription_review, "_check_interaction", no_raw_evidence
+    )
+    monkeypatch.setattr(prescription_review, "_check_allergy", allergy)
+    monkeypatch.setattr(prescription_review, "_check_duplicate", duplicate)
+    monkeypatch.setattr(prescription_review, "_check_dosage", no_raw_evidence)
+
+    payload = await prescription_review.review_prescription_with_evidence(
+        question="布洛芬 100mg，布洛芬过敏，重复使用布洛芬",
+        llm=FailIfCalledLLM(),
+        embedding_model=object(),
+        vector_store=object(),
+        neo4j_driver=object(),
+        role="doctor",
+    )
+
+    assert payload.content == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert payload.evidence == []
+    assert payload.safety_code == "PRESCRIPTION_NO_EVIDENCE"
+
+
+async def test_unconfirmed_llm_prescription_values_fail_closed_before_checks(
+    monkeypatch,
+):
+    calls = {"checks": 0}
+
+    async def parsed(*_args, **_kwargs):
+        return {
+            "drugs": [
+                {"name": "虚构药品", "dosage": "999mg"},
+                {"name": "虚构药品", "dosage": "999mg"},
+            ],
+            "patient_info": {"allergies": ["虚构过敏原"]},
+        }
+
+    async def forbidden_check(*_args, **_kwargs):
+        calls["checks"] += 1
+        raise AssertionError("unconfirmed values must not reach medical checks")
+
+    monkeypatch.setattr(prescription_review, "_parse_prescription", parsed)
+    monkeypatch.setattr(prescription_review, "_check_dosage", forbidden_check)
+    monkeypatch.setattr(prescription_review, "_check_interaction", forbidden_check)
+    monkeypatch.setattr(prescription_review, "_check_allergy", forbidden_check)
+    monkeypatch.setattr(prescription_review, "_check_duplicate", forbidden_check)
+
+    payload = await prescription_review.review_prescription_with_evidence(
+        question="请审核这张处方",
+        llm=StaticLLM("不应生成报告"),
+        embedding_model=object(),
+        vector_store=object(),
+        neo4j_driver=object(),
+        role="doctor",
+    )
+
+    assert calls["checks"] == 0
+    assert payload.content == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert payload.evidence == []
+    assert payload.safety_code == "PRESCRIPTION_INPUT_UNCONFIRMED"
 
 
 async def test_registry_and_framework_tools_pass_actual_roles(monkeypatch):

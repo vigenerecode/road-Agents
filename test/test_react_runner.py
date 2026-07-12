@@ -25,7 +25,7 @@ from src.agents.knowledge.react_runner import (
     ReActToolRunner,
 )
 from src.agents.knowledge.tool_registry import ToolRegistry
-from src.agents.knowledge.tool_specs import ToolPayload, ToolSpec
+from src.agents.knowledge.tool_specs import ToolPayload, ToolResult, ToolSpec
 
 
 class FakeLLM:
@@ -97,12 +97,27 @@ def _tool_call(tool_name: str, question: str = "q") -> str:
     }, ensure_ascii=False)
 
 
-def _final(answer: str = "最终回答", sources: list[str] | None = None) -> str:
+def _final(
+    answer: str = "最终回答",
+    sources: list[str] | None = None,
+    claims: list[dict[str, str]] | None = None,
+) -> str:
+    normalized_sources = sources or []
+    if claims is None:
+        claims = [
+            {
+                "citation_id": citation_id,
+                "claim_key": "medical.fact",
+                "claim_value": "supported",
+            }
+            for citation_id in normalized_sources
+        ]
     return json.dumps({
         "thought": "证据足够",
         "action": "final_answer",
         "answer": answer,
-        "sources": sources or [],
+        "sources": normalized_sources,
+        "claims": claims,
     }, ensure_ascii=False)
 
 
@@ -147,7 +162,40 @@ def _raw_evidence(
             tool_permission="read",
             allowed_roles=None,
         ),
+        claim_key="medical.fact",
+        claim_value="supported",
     )
+
+
+def test_observation_never_presents_generated_packets_as_citable_claims():
+    generated = EvidencePacket(
+        evidence_id="ev-generated",
+        source_id="src-generated",
+        citation_id="cit-generated",
+        tool_name="prescription_review",
+        source_type="generated",
+        source_label="模型派生规则",
+        content={"rule": "derived"},
+        access_context=EvidenceAccessContext(
+            request_role="doctor",
+            tool_permission="high_risk",
+            allowed_roles=("doctor",),
+        ),
+        claim_key="prescription.duplicate:test",
+        claim_value="2",
+        generated_by_llm=True,
+    )
+    result = ToolResult.success(
+        tool_name="prescription_review",
+        content="模型派生摘要",
+        evidence=[generated],
+    )
+
+    observation = ReActToolRunner._observation(result)
+
+    assert observation == "模型派生摘要"
+    assert "cit-generated" not in observation
+    assert "可信 claim" not in observation
 
 
 def _critic_decision(
@@ -391,6 +439,43 @@ async def test_duplicate_and_unknown_sources_fail_closed(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_runner_rejects_candidate_claim_not_bound_to_raw_packet(tmp_path):
+    async def handler(_args):
+        return ToolPayload(
+            content="原始来源声明存在相互作用",
+            evidence=[_raw_evidence(
+                "原始来源声明存在相互作用",
+                role="doctor",
+            )],
+        )
+
+    runner = ReActToolRunner(
+        FakeLLM([
+            _tool_call("doc_rag_search"),
+            _final(
+                "候选回答声称不存在相互作用",
+                ["cit-doc-1"],
+                claims=[{
+                    "citation_id": "cit-doc-1",
+                    "claim_key": "medical.fact",
+                    "claim_value": "absent",
+                }],
+            ),
+        ]),
+        _registry_with(handler),
+        max_steps=2,
+        role="doctor",
+        tracer=_tracer_in(tmp_path),
+    )
+
+    result = await runner.run("阿司匹林是否存在相互作用？")
+
+    assert result.stop_reason == "insufficient_evidence"
+    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert result.gate_decision.reason_code == "unsupported_claim"
+
+
+@pytest.mark.asyncio
 async def test_runner_transports_evidence_state_and_safe_attempts(tmp_path):
     async def handler(_args):
         return ToolPayload(content="结果", evidence=[_raw_evidence("结果")])
@@ -436,6 +521,8 @@ async def test_runner_trace_and_repr_do_not_leak_candidate_or_evidence(tmp_path)
                 tool_permission="read",
                 allowed_roles=None,
             ),
+            claim_key="medical.fact",
+            claim_value="supported",
         )
         return ToolPayload(content=evidence_canary, evidence=[packet])
 
@@ -485,6 +572,8 @@ async def test_registry_fallback_records_both_real_dispatch_attempts(tmp_path):
                 tool_permission="read",
                 allowed_roles=None,
             ),
+            claim_key="medical.fact",
+            claim_value="supported",
         )
         return ToolPayload(content="图谱证据", evidence=[packet])
 

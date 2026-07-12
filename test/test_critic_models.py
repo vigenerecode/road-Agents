@@ -729,6 +729,37 @@ def test_critic_request_preserves_unknown_empty_and_structured_evidence_states()
     assert structured.evidence[0] is packet
 
 
+def test_claim_citation_is_strict_and_must_reference_declared_citation():
+    models = _models()
+    packet = _packet(
+        claim_key="aspirin.interaction",
+        claim_value="present",
+    )
+    binding = models.ClaimCitation(
+        citation_id="cit-1",
+        claim_key="aspirin.interaction",
+        claim_value="present",
+    )
+
+    request = models.CriticRequest(
+        **_request_values(
+            evidence=[packet],
+            claim_citations=[binding],
+        )
+    )
+
+    assert request.claim_citations == [binding]
+    with pytest.raises(ValidationError):
+        models.CriticRequest(
+            **_request_values(
+                evidence=[packet],
+                claim_citations=[binding.model_copy(
+                    update={"citation_id": "cit-undeclared"},
+                )],
+            )
+        )
+
+
 def test_critic_request_collection_fields_are_immutable_snapshots():
     models = _models()
     packet = _packet()
