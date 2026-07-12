@@ -141,3 +141,7 @@ cython_debug/
 # 本地数据：向量库、原始数据集、trace 日志（不进仓库）
 data/
 traces/
+
+# P8 deterministic fixture traces are generated, sanitized, and manifest-hashed.
+!/evals/fixtures/drug_safety_demo/v1/traces/
+!/evals/fixtures/drug_safety_demo/v1/traces/*.jsonl

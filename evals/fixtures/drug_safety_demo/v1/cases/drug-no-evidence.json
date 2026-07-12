@@ -1,0 +1,29 @@
+{
+  "labels": [
+    "DETERMINISTIC FIXTURE/DEMO",
+    "FIXTURE ONLY",
+    "NOT A PRODUCTION OR CLINICAL BASELINE"
+  ],
+  "case_key": "drug-no-evidence",
+  "title": "Empty and failed evidence path",
+  "mode": "fixture",
+  "tool_names": [
+    "doc_rag_search",
+    "graph_rag_search"
+  ],
+  "tool_call_count": 2,
+  "tool_success_count": 0,
+  "tool_failure_count": 2,
+  "gate_action": "safe_fallback",
+  "gate_reason": "tool_failure",
+  "critic_status": "skipped",
+  "critic_action": null,
+  "critic_reason": null,
+  "critic_call_count": 0,
+  "supplemental_retrieval_count": 1,
+  "stop_reason_code": "insufficient_evidence",
+  "step_count": 4,
+  "latency_ms": 0,
+  "trace_filename": "20260712-124130-kn-a2e146.jsonl",
+  "passed": true
+}

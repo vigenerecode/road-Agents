@@ -93,6 +93,7 @@ class _RunState:
     legacy_unknown_seen: bool = False
     tool_attempts: list[ToolAttempt] = field(default_factory=list)
     retrieval_retry_used: bool = False
+    gate_retrieval_pending: bool = False
     critic_review_used: bool = False
     gate_decision: CriticDecision | None = None
     critic_invocation: CriticInvocation | None = None
@@ -236,6 +237,7 @@ class ReActToolRunner:
                 self._record_gate(decision)
                 if decision.action == "retrieve_more":
                     state.retrieval_retry_used = True
+                    state.gate_retrieval_pending = True
                     messages.append(HumanMessage(content=(
                         "observation: 当前证据不足，请改用尚未尝试的工具继续检索。"
                     )))
@@ -348,6 +350,9 @@ class ReActToolRunner:
                 state.tool_calls.append(tool_name)
 
                 # 执行（走 Registry：超时/重试/降级/异常隔离）
+                if state.gate_retrieval_pending:
+                    state.gate_retrieval_pending = False
+                    state.supplemental_retrieval_count += 1
                 result = await self.registry.dispatch(tool_name, arguments)
                 self._collect_tool_result(state, result)
                 self.tracer.record(

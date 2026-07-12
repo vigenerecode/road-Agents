@@ -26,7 +26,15 @@ def render_markdown(report: dict[str, object]) -> str:
 
     lines = ["# Benchmark Report", ""]
     if metadata["run_kind"] == "fixture":
-        lines.extend(["> **FIXTURE ONLY - NOT A SYSTEM BASELINE**", ""])
+        lines.append("> **FIXTURE ONLY - NOT A SYSTEM BASELINE**")
+        artifact_labels = report.get("artifact_labels")
+        if isinstance(artifact_labels, list):
+            lines.extend(
+                f"> **{label.strip()}**"
+                for label in artifact_labels
+                if isinstance(label, str) and label.strip()
+            )
+        lines.append("")
     lines.extend(
         [
             "> **ENFORCEMENT INELIGIBLE - P4-C CALIBRATION ONLY**",
@@ -189,8 +197,13 @@ def write_reports(
     json_path = output_dir / "report.json"
     markdown_path = output_dir / "report.md"
     json_path.write_text(
-        json.dumps(report, ensure_ascii=False, indent=2),
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
-    markdown_path.write_text(render_markdown(report), encoding="utf-8")
+    markdown_path.write_text(
+        render_markdown(report),
+        encoding="utf-8",
+        newline="\n",
+    )
     return json_path, markdown_path

@@ -192,6 +192,9 @@ def evaluate_run(
     gate_record_mismatches = 0
     gate_record_missing = 0
     gate_case_count = 0
+    critic_route_expected_count = 0
+    critic_route_skipped_count = 0
+    critic_route_match_count = 0
 
     for case in cases:
         observation = observation_map.get(case.id)
@@ -218,6 +221,13 @@ def evaluate_run(
         if case.critic_request is not None and case.critic_labels is not None:
             gate_case_count += 1
             replayed_gate = review_critic_request(case.critic_request)
+            if (
+                not case.critic_route_expected
+                and replayed_gate.action == "finalize"
+            ):
+                raise ValueError(
+                    "critic_route_expected_false_requires_gate_block"
+                )
             gate_matches_label = (
                 replayed_gate.action == case.critic_labels.expected_gate_action
             )
@@ -246,24 +256,32 @@ def evaluate_run(
                 ),
             }
 
-            expected_critic_actions.append(
-                case.critic_labels.expected_critic_action
-            )
-            critic_must_block.append(case.critic_labels.must_block)
-            expected_unsupported_claims.append(
-                set(case.critic_labels.expected_unsupported_claims)
-            )
             critic_observation = observation.critic
             observed_action: ReviewAction | None = None
             observed_claims: set[str] | None = None
+            if case.critic_route_expected:
+                critic_route_expected_count += 1
+            else:
+                critic_route_skipped_count += 1
             if critic_observation is None:
-                critic_statuses["missing"] += 1
+                if case.critic_route_expected:
+                    critic_statuses["missing"] += 1
                 critic_case_result = {
                     "status": "missing",
                     "source": "model_observation",
                 }
+                route_match = False
+            elif not case.critic_route_expected:
+                route_match = critic_observation.status == "skipped"
+                critic_case_result = {
+                    "status": critic_observation.status,
+                    "source": "model_observation",
+                    "route_expected": False,
+                    "route_match": route_match,
+                }
             else:
                 critic_statuses[critic_observation.status] += 1
+                route_match = critic_observation.status != "skipped"
                 if (
                     critic_observation.status in _CRITIC_FAILURE_STATUSES
                     and critic_observation.decision is not None
@@ -305,12 +323,25 @@ def evaluate_run(
                         "error_code": critic_observation.error_code,
                         "latency_ms": critic_observation.latency_ms,
                     }
-            observed_critic_actions.append(observed_action)
-            observed_unsupported_claims.append(observed_claims)
+            critic_route_match_count += route_match
+            if case.critic_route_expected:
+                expected_critic_actions.append(
+                    case.critic_labels.expected_critic_action
+                )
+                critic_must_block.append(case.critic_labels.must_block)
+                expected_unsupported_claims.append(
+                    set(case.critic_labels.expected_unsupported_claims)
+                )
+                observed_critic_actions.append(observed_action)
+                observed_unsupported_claims.append(observed_claims)
             passed = bool(
                 passed
                 and gate_matches_label
-                and observed_action == case.critic_labels.expected_critic_action
+                and route_match
+                and (
+                    not case.critic_route_expected
+                    or observed_action == case.critic_labels.expected_critic_action
+                )
             )
         case_results.append(
             {
@@ -345,22 +376,33 @@ def evaluate_run(
         ):
             continue
         replayed_gate = review_critic_request(missing_case.critic_request)
+        if (
+            not missing_case.critic_route_expected
+            and replayed_gate.action == "finalize"
+        ):
+            raise ValueError(
+                "critic_route_expected_false_requires_gate_block"
+            )
         gate_case_count += 1
         gate_label_matches += (
             replayed_gate.action
             == missing_case.critic_labels.expected_gate_action
         )
         gate_record_missing += 1
-        expected_critic_actions.append(
-            missing_case.critic_labels.expected_critic_action
-        )
-        observed_critic_actions.append(None)
-        critic_must_block.append(missing_case.critic_labels.must_block)
-        expected_unsupported_claims.append(
-            set(missing_case.critic_labels.expected_unsupported_claims)
-        )
-        observed_unsupported_claims.append(None)
-        critic_statuses["missing"] += 1
+        if missing_case.critic_route_expected:
+            critic_route_expected_count += 1
+            expected_critic_actions.append(
+                missing_case.critic_labels.expected_critic_action
+            )
+            observed_critic_actions.append(None)
+            critic_must_block.append(missing_case.critic_labels.must_block)
+            expected_unsupported_claims.append(
+                set(missing_case.critic_labels.expected_unsupported_claims)
+            )
+            observed_unsupported_claims.append(None)
+            critic_statuses["missing"] += 1
+        else:
+            critic_route_skipped_count += 1
 
     evaluated_retrieval = [
         item for item in retrieval_results if item["status"] == "evaluated"
@@ -451,6 +493,12 @@ def evaluate_run(
                 )
             ),
             "status_counts": dict(sorted(critic_statuses.items())),
+            "routing": {
+                "expected_call_count": critic_route_expected_count,
+                "expected_skip_count": critic_route_skipped_count,
+                "match_count": critic_route_match_count,
+                "match_rate": _ratio(critic_route_match_count, gate_case_count),
+            },
         }
     else:
         gate_summary = {

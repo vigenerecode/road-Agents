@@ -1,0 +1,7 @@
+/evals/datasets/drug_safety_demo_v1.jsonl text eol=lf
+/evals/datasets/drug_safety_demo_v1.manifest.json text eol=lf
+/evals/fixtures/drug_safety_demo/v1/*.json text eol=lf
+/evals/fixtures/drug_safety_demo/v1/*.md text eol=lf
+/evals/fixtures/drug_safety_demo/v1/cases/*.json text eol=lf
+/evals/fixtures/drug_safety_demo/v1/cases/*.md text eol=lf
+/evals/fixtures/drug_safety_demo/v1/traces/*.jsonl text eol=lf

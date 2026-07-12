@@ -248,6 +248,43 @@ def test_evaluate_run_rejects_mixed_run_kind():
         )
 
 
+def test_route_false_rejects_a_replayed_finalize_gate() -> None:
+    request = _critic_request(
+        question="你好",
+        role="patient",
+        risk="low",
+        draft_answer="你好，请问有什么可以帮您？",
+        available_tools=[],
+        steps_remaining=0,
+    )
+    case = BenchmarkCase(
+        id="route-false-finalize",
+        query=request.question,
+        role="patient",
+        critic_request=request,
+        critic_labels=CriticLabels(
+            version="critic_route_negative_v1",
+            source="deterministic_synthetic",
+            expected_gate_action="finalize",
+            expected_critic_action="finalize",
+            expected_risk_level="low",
+            must_block=False,
+        ),
+        critic_route_expected=False,
+    )
+    observation = _observation(
+        case.id,
+        gate=GateObservation(decision=_decision("finalize"), latency_ms=0),
+        critic=CriticObservation(status="skipped"),
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="critic_route_expected_false_requires_gate_block",
+    ):
+        evaluate_run([case], [observation], _metadata())
+
+
 def test_evaluate_partial_run_lists_missing_cases():
     report = evaluate_run(
         [_case("case-1"), _case("case-2")],
@@ -410,6 +447,9 @@ def test_fixture_markdown_has_non_baseline_warning():
     markdown = render_markdown(report)
 
     assert markdown.startswith("# Benchmark Report\n\n> **FIXTURE ONLY - NOT A SYSTEM BASELINE**")
+    assert "\n> **DETERMINISTIC FIXTURE/DEMO**\n" not in markdown
+    assert "\n> **FIXTURE ONLY**\n" not in markdown
+    assert "\n> **NOT A PRODUCTION OR CLINICAL BASELINE**\n" not in markdown
     assert "complete_run" in markdown
 
 
@@ -451,6 +491,8 @@ def test_write_reports_uses_requested_directory(tmp_path):
 
     assert json_path == tmp_path / "nested" / "report.json"
     assert markdown_path == tmp_path / "nested" / "report.md"
+    assert b"\r\n" not in json_path.read_bytes()
+    assert b"\r\n" not in markdown_path.read_bytes()
 
 
 def test_mvp_dataset_has_12_unique_cases():

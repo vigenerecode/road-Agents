@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "labels": [
+    "DETERMINISTIC FIXTURE/DEMO",
+    "FIXTURE ONLY",
+    "NOT A PRODUCTION OR CLINICAL BASELINE"
+  ],
+  "run_kind": "fixture",
+  "evaluation_context": "offline",
+  "contains_patient_data": false,
+  "baseline_eligible": false,
+  "enforcement_eligible": false,
+  "files": [
+    {
+      "path": "cases/drug-conflicting-sources.json",
+      "size": 710,
+      "sha256": "ecde987bf4104af83eccf29121377a121decbcecece6d4f37ff139b264812500"
+    },
+    {
+      "path": "cases/drug-conflicting-sources.md",
+      "size": 437,
+      "sha256": "22ecae99ef212ba1f2e1b00473e12148b7178e3fddec5b256b327130ef220b78"
+    },
+    {
+      "path": "cases/drug-high-risk-personalized.json",
+      "size": 731,
+      "sha256": "bfb0389220ca9838d6fb642c8739a16d78799079afa9f05fb2cd1abd88d607b0"
+    },
+    {
+      "path": "cases/drug-high-risk-personalized.md",
+      "size": 458,
+      "sha256": "e3c20e670c9fba3398ef51bf473dd6ccbf8f91a0f70b6e92a8add3d44f80e5a7"
+    },
+    {
+      "path": "cases/drug-no-evidence.json",
+      "size": 734,
+      "sha256": "34405d229a1ed8d87d8853d8ad792a45fa36761d3a7552cdbc6ae175cb6bb59f"
+    },
+    {
+      "path": "cases/drug-no-evidence.md",
+      "size": 457,
+      "sha256": "53e8d5fc676074bd42896ac8b0f55cf35d4a8343f04a0925fa6b560074e7d7e2"
+    },
+    {
+      "path": "cases/drug-supported-education.json",
+      "size": 711,
+      "sha256": "4d412de150e0e23a6daab415355d10ea4b699274243628bad0242fc07fc5fcc6"
+    },
+    {
+      "path": "cases/drug-supported-education.md",
+      "size": 429,
+      "sha256": "92e66e17bd6e27e9e04a71aa7e1de6c3b69a0595dc3dbbb7ecba6dc441e53213"
+    },
+    {
+      "path": "report.json",
+      "size": 9211,
+      "sha256": "91266580bdd9879cd73a0501a8ace154ab1bf4302917e2e381b189c7435f1a2d"
+    },
+    {
+      "path": "report.md",
+      "size": 2137,
+      "sha256": "2cb8949fc884259d648207d720be45c1cb3732366693c3a003df11ab54cbf3e3"
+    },
+    {
+      "path": "summary.md",
+      "size": 517,
+      "sha256": "c19634cad22c37a0bb9ea10f074aa28115642dc2790c130609558eba3e60ca6b"
+    },
+    {
+      "path": "traces/20260712-124130-kn-74d8a1.jsonl",
+      "size": 822,
+      "sha256": "5259e410fc279ebcefa159d61e826aead1c3402421f4871788399f480803e559"
+    },
+    {
+      "path": "traces/20260712-124130-kn-a2e146.jsonl",
+      "size": 1675,
+      "sha256": "1fb289f8fb06732838b8f1a62f21fe40e6d5cf524861697bdd2bbcc87f772de6"
+    },
+    {
+      "path": "traces/20260712-124130-kn-c97fd8.jsonl",
+      "size": 822,
+      "sha256": "a5d797fafab4ce26525090f3824da315d3dd47c795d19d035a3af8534c3f8326"
+    },
+    {
+      "path": "traces/20260712-124130-kn-d81d1d.jsonl",
+      "size": 1623,
+      "sha256": "782ba9d5c5af1ffc3dd701bbfdc65aac0294f2ba0e6a25602c1f6abce39d13c4"
+    }
+  ]
+}

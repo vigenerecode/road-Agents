@@ -1,0 +1,28 @@
+{
+  "labels": [
+    "DETERMINISTIC FIXTURE/DEMO",
+    "FIXTURE ONLY",
+    "NOT A PRODUCTION OR CLINICAL BASELINE"
+  ],
+  "case_key": "drug-supported-education",
+  "title": "Sourced fictional drug education",
+  "mode": "fixture",
+  "tool_names": [
+    "doc_rag_search"
+  ],
+  "tool_call_count": 1,
+  "tool_success_count": 1,
+  "tool_failure_count": 0,
+  "gate_action": "finalize",
+  "gate_reason": "supported",
+  "critic_status": "ok",
+  "critic_action": "finalize",
+  "critic_reason": "supported",
+  "critic_call_count": 1,
+  "supplemental_retrieval_count": 0,
+  "stop_reason_code": "final_answer",
+  "step_count": 2,
+  "latency_ms": 0,
+  "trace_filename": "20260712-124130-kn-d81d1d.jsonl",
+  "passed": true
+}

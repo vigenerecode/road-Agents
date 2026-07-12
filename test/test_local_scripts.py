@@ -186,14 +186,28 @@ def test_stop_script_requires_manifest_and_strict_process_identity() -> None:
     assert "docker compose down" not in source
 
 
-def test_smoke_script_covers_modes_endpoints_and_explicit_p8_skip() -> None:
+def test_smoke_script_runs_fixture_demo_without_live_fallback() -> None:
     source = SCRIPTS["smoke_local"].read_text(encoding="utf-8")
 
     for endpoint in ('"/"', '"/health"', '"/health/deps"', '"/docs"'):
         assert endpoint in source
-    for marker in ("PASS", "SKIP", "FAIL", "P8", "vector_store", "postgres", "redis"):
+    for marker in (
+        "PASS",
+        "FAIL",
+        "P8 fixture demo",
+        "vector_store",
+        "postgres",
+        "redis",
+        "$PythonPath",
+        "run_local_demo.py",
+        '"--mode", "fixture"',
+        "GetTempPath",
+        "NewGuid",
+    ):
         assert marker in source
     assert 'ValidateSet("minimal", "standard")' in source
+    assert "SKIP P8" not in source
+    assert '"--mode", "live"' not in source
 
 
 def test_verify_script_runs_real_local_verification_contract() -> None:
@@ -212,10 +226,15 @@ def test_verify_script_runs_real_local_verification_contract() -> None:
         "git",
         "diff",
         "--check",
-        "SKIP",
-        "P8",
+        '"run_local_demo.ps1"',
+        "run_local_demo.py",
+        '"--mode", "fixture"',
+        "P8 fixture demo",
+        "GetTempPath",
+        "NewGuid",
     ):
         assert expected in source
+    assert "SKIP P8" not in source
 
 
 def test_verify_residual_scan_expands_bounded_directories_to_files() -> None:
@@ -543,6 +562,17 @@ def test_smoke_minimal_accepts_vector_not_ready_and_requires_others_disabled(
     tmp_path: Path,
 ) -> None:
     project = _copy_script_project(tmp_path)
+    demo_marker = tmp_path / "fixture-demo.txt"
+    demo_script = project / "scripts" / "run_local_demo.py"
+    demo_script.write_text(
+        "from pathlib import Path\n"
+        "import argparse, sys\n"
+        "p=argparse.ArgumentParser(); p.add_argument('--mode'); "
+        "p.add_argument('--output-base'); p.add_argument('--run-id'); a=p.parse_args()\n"
+        f"Path({str(demo_marker)!r}).write_text(a.mode + '\\n' + a.output_base + '\\n' + a.run_id)\n"
+        "sys.stderr.write('bounded fixture warning\\n')\n",
+        encoding="utf-8",
+    )
     _SmokeHandler.dependencies = {
         "status": "degraded",
         "mode": "minimal",
@@ -573,6 +603,8 @@ def test_smoke_minimal_accepts_vector_not_ready_and_requires_others_disabled(
                 "minimal",
                 "-BaseUrl",
                 f"http://127.0.0.1:{port}",
+                "-PythonPath",
+                sys.executable,
             ],
             cwd=project,
             capture_output=True,
@@ -588,5 +620,10 @@ def test_smoke_minimal_accepts_vector_not_ready_and_requires_others_disabled(
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert output.count("PASS") >= 4
-    assert "SKIP" in output and "P8" in output
+    assert "PASS P8 fixture demo" in output
+    assert "SKIP" not in output
     assert "FAIL" not in output
+    demo_lines = demo_marker.read_text(encoding="utf-8").splitlines()
+    assert demo_lines[0] == "fixture"
+    assert "tiangong-demo-runs" in demo_lines[1]
+    assert demo_lines[2].startswith("smoke-")

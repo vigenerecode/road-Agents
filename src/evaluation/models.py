@@ -163,6 +163,7 @@ class BenchmarkCase(BaseModel):
     tags: list[str] = Field(default_factory=list)
     critic_request: CriticRequest | None = None
     critic_labels: CriticLabels | None = None
+    critic_route_expected: bool = True
 
     @field_validator("expected_tools", "forbidden_tools")
     @classmethod

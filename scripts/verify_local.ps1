@@ -13,7 +13,8 @@ $Scripts = @(
     "start_local.ps1",
     "stop_local.ps1",
     "smoke_local.ps1",
-    "verify_local.ps1"
+    "verify_local.ps1",
+    "run_local_demo.ps1"
 )
 $Failures = New-Object System.Collections.Generic.List[string]
 
@@ -86,6 +87,19 @@ try {
             Write-Pass -Check "PowerShell parser $scriptName"
         }
     }
+
+    $DemoScript = Join-Path $PSScriptRoot "run_local_demo.py"
+    $DemoOutputBase = [System.IO.Path]::Combine(
+        [System.IO.Path]::GetTempPath(),
+        "tiangong-demo-runs"
+    )
+    $DemoRunId = "verify-$([Guid]::NewGuid().ToString('N'))"
+    Invoke-NativeCheck -Name "P8 fixture demo" -FilePath $Python -Arguments @(
+        $DemoScript,
+        "--mode", "fixture",
+        "--output-base", $DemoOutputBase,
+        "--run-id", $DemoRunId
+    )
 
     $dockerMatches = @(Get-Command -Name "docker" -CommandType Application -ErrorAction SilentlyContinue)
     if ($dockerMatches.Count -eq 0) {
@@ -162,7 +176,6 @@ try {
         Write-Pass -Check "bounded unsafe-script residual scan"
     }
 
-    Write-Host "SKIP P8 fixture/live checks | P8 fixture is not available yet."
 }
 finally {
     Pop-Location

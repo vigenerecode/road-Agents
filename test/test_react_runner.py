@@ -1341,6 +1341,7 @@ async def test_critic_retrieval_uses_same_budget_as_gate_retry(tmp_path):
     assert dispatches == 1
     assert critic.calls == 1
     assert llm.calls == 3
+    assert result.supplemental_retrieval_count == 1
 
 
 @pytest.mark.asyncio
