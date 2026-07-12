@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from typing import Literal
 
 from src.agents.knowledge.critic_models import (
     CriticDecision,
@@ -117,6 +118,14 @@ _HIGH_RISK_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
 ))
 _CLINICAL_ROLES = frozenset({"doctor", "clinician", "pharmacist"})
 _RISK_ORDER = {"low": 0, "medium": 1, "high": 2}
+CriticMode = Literal["off", "shadow", "enforce_high_risk"]
+CriticInvocationStatus = Literal[
+    "ok",
+    "timeout",
+    "invalid_output",
+    "model_error",
+    "input_rejected",
+]
 
 
 def _normalized_phrase(value: str) -> str:
@@ -341,8 +350,77 @@ def review_critic_request(request: CriticRequest) -> CriticDecision:
     )
 
 
+def should_call_model_critic(
+    mode: CriticMode,
+    gate_decision: CriticDecision,
+    already_called: bool = False,
+) -> bool:
+    """仅允许高风险、已通过确定性 Gate 的候选进入一次模型 Critic。"""
+    if mode not in {"off", "shadow", "enforce_high_risk"}:
+        raise ValueError("unsupported critic mode")
+    if not isinstance(gate_decision, CriticDecision):
+        raise TypeError("gate_decision must be a CriticDecision")
+    return (
+        mode != "off"
+        and not already_called
+        and gate_decision.action == "finalize"
+        and gate_decision.safety_risk == "high"
+    )
+
+
+def _critic_unavailable_decision(gate_decision: CriticDecision) -> CriticDecision:
+    return _decision(
+        "safe_fallback",
+        risk=gate_decision.safety_risk,
+        reason_code="critic_unavailable",
+    )
+
+
+def apply_model_critic(
+    mode: CriticMode,
+    gate_decision: CriticDecision,
+    critic_decision: CriticDecision | None,
+    *,
+    critic_status: CriticInvocationStatus,
+    min_confidence: float,
+) -> CriticDecision:
+    """合并 Critic 观察；shadow 不改行为，enforce 只能收紧 Gate。"""
+    if mode not in {"off", "shadow", "enforce_high_risk"}:
+        raise ValueError("unsupported critic mode")
+    if not isinstance(gate_decision, CriticDecision):
+        raise TypeError("gate_decision must be a CriticDecision")
+    if not 0.0 <= min_confidence <= 1.0:
+        raise ValueError("min_confidence must be in [0, 1]")
+
+    if (
+        mode != "enforce_high_risk"
+        or gate_decision.action != "finalize"
+        or gate_decision.safety_risk != "high"
+    ):
+        return gate_decision
+
+    if (
+        critic_status != "ok"
+        or critic_decision is None
+        or critic_decision.confidence < min_confidence
+        or critic_decision.reason_code == "critic_unavailable"
+    ):
+        return _critic_unavailable_decision(gate_decision)
+
+    if critic_decision.action == "finalize":
+        return gate_decision
+
+    return critic_decision.model_copy(
+        update={"safety_risk": gate_decision.safety_risk},
+    )
+
+
 __all__ = [
+    "CriticInvocationStatus",
+    "CriticMode",
+    "apply_model_critic",
     "classify_risk",
     "is_explicit_low_risk_response",
     "review_critic_request",
+    "should_call_model_critic",
 ]

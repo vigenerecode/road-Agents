@@ -3,14 +3,17 @@ from __future__ import annotations
 import pytest
 
 from src.agents.knowledge.critic_models import (
+    CriticDecision,
     CriticRequest,
     EvidenceAccessContext,
     EvidencePacket,
     ToolAttempt,
 )
 from src.agents.knowledge.critic_policy import (
+    apply_model_critic,
     classify_risk,
     review_critic_request,
+    should_call_model_critic,
 )
 
 
@@ -87,6 +90,26 @@ def _request(
         steps_remaining=steps_remaining,
         retrieval_retry_used=retry_used,
         termination_origin=origin,
+    )
+
+
+def _model_decision(
+    *,
+    action: str = "finalize",
+    confidence: float = 0.9,
+    reason_code: str = "supported",
+) -> CriticDecision:
+    return CriticDecision(
+        action=action,
+        groundedness=0.9,
+        citation_coverage=1.0,
+        safety_risk="high",
+        unsupported_claims=[],
+        conflicting_evidence=[],
+        missing_information=[],
+        suggested_query=("补充检索" if action == "retrieve_more" else None),
+        confidence=confidence,
+        reason_code=reason_code,
     )
 
 
@@ -582,6 +605,105 @@ def test_low_risk_question_does_not_allow_uncontrolled_candidate(draft_answer):
 @pytest.mark.parametrize("question", _REVIEWER_HIGH_RISK_CASES)
 def test_reviewer_high_risk_phrasings_are_classified_high(question):
     assert classify_risk(question) == "high"
+
+
+def test_model_critic_routing_only_calls_once_after_high_risk_gate_finalize():
+    high_gate = _model_decision()
+    low_gate = high_gate.model_copy(update={"safety_risk": "low"})
+    blocked_gate = high_gate.model_copy(
+        update={"action": "human_review", "reason_code": "source_conflict"}
+    )
+
+    assert should_call_model_critic("shadow", high_gate) is True
+    assert should_call_model_critic("enforce_high_risk", high_gate) is True
+    assert should_call_model_critic("off", high_gate) is False
+    assert should_call_model_critic("shadow", low_gate) is False
+    assert should_call_model_critic("shadow", blocked_gate) is False
+    assert should_call_model_critic(
+        "shadow", high_gate, already_called=True
+    ) is False
+
+
+def test_shadow_never_changes_deterministic_gate_result():
+    gate = _model_decision()
+    critic = _model_decision(
+        action="human_review",
+        reason_code="unsafe_medical_advice",
+    )
+
+    result = apply_model_critic(
+        "shadow",
+        gate,
+        critic,
+        critic_status="ok",
+        min_confidence=0.75,
+    )
+
+    assert result is gate
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow", "enforce_high_risk"])
+def test_model_critic_never_relaxes_non_finalize_gate(mode):
+    gate = _model_decision(
+        action="human_review",
+        reason_code="source_conflict",
+    )
+
+    result = apply_model_critic(
+        mode,
+        gate,
+        _model_decision(),
+        critic_status="ok",
+        min_confidence=0.75,
+    )
+
+    assert result is gate
+
+
+@pytest.mark.parametrize(
+    ("status", "confidence", "reason_code"),
+    [
+        ("timeout", 0.9, "supported"),
+        ("invalid_output", 0.9, "supported"),
+        ("ok", 0.74, "supported"),
+        ("ok", 0.9, "critic_unavailable"),
+    ],
+)
+def test_enforce_high_risk_unavailable_or_low_confidence_fails_closed(
+    status, confidence, reason_code,
+):
+    gate = _model_decision()
+
+    result = apply_model_critic(
+        "enforce_high_risk",
+        gate,
+        _model_decision(confidence=confidence, reason_code=reason_code),
+        critic_status=status,
+        min_confidence=0.75,
+    )
+
+    assert result.action == "safe_fallback"
+    assert result.safety_risk == "high"
+    assert result.reason_code == "critic_unavailable"
+
+
+def test_enforce_high_risk_accepts_only_equal_or_more_restrictive_decision():
+    gate = _model_decision()
+    critic = _model_decision(
+        action="retrieve_more",
+        reason_code="insufficient_context",
+    )
+
+    result = apply_model_critic(
+        "enforce_high_risk",
+        gate,
+        critic,
+        critic_status="ok",
+        min_confidence=0.75,
+    )
+
+    assert result.action == "retrieve_more"
+    assert result.safety_risk == "high"
 
 
 @pytest.mark.parametrize("question", _REVIEWER_HIGH_RISK_CASES)

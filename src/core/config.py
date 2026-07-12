@@ -2,7 +2,7 @@
 from functools import lru_cache
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
 
 
@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     KNOWLEDGE_AGENT_MODE: Literal["react", "framework"] = "react"
     KNOWLEDGE_REACT_MAX_STEPS: int = Field(default=4, ge=1, le=10)
 
+    # Independent Evidence Critic (P4-C is shadow/off only)
+    CRITIC_MODE: Literal["off", "shadow", "enforce_high_risk"] = "shadow"
+    CRITIC_TIMEOUT_SECONDS: float = Field(default=8.0, gt=0.0, le=10.0)
+    CRITIC_MIN_CONFIDENCE: float = Field(default=0.75, ge=0.0, le=1.0)
+    CRITIC_RUBRIC_VERSION: Literal["medical_critic_v1"] = "medical_critic_v1"
+
     # Neo4j
     NEO4J_URI: str = "bolt://localhost:7687"
     NEO4J_USER: str = "neo4j"
@@ -76,6 +82,14 @@ class Settings(BaseSettings):
     MINERU_API_URL: str = ""
     MINERU_BACKEND: str = ""
     MINERU_TIMEOUT: int = 60
+
+    @model_validator(mode="after")
+    def _reject_uncalibrated_critic_enforcement(self) -> "Settings":
+        if self.CRITIC_MODE == "enforce_high_risk":
+            raise ValueError(
+                "CRITIC_MODE=enforce_high_risk requires P4-D calibration approval"
+            )
+        return self
 
     @classmethod
     def settings_customise_sources(

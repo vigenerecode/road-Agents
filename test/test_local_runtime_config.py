@@ -77,6 +77,34 @@ def test_runtime_settings_default_to_minimal_with_optional_dependencies_disabled
     assert settings.MINIO_ENABLED is False
     assert settings.NEO4J_ENABLED is False
     assert settings.DEPENDENCY_CHECK_TIMEOUT_SECONDS == 2.0
+    assert settings.CRITIC_MODE == "shadow"
+    assert settings.CRITIC_TIMEOUT_SECONDS == 8.0
+    assert settings.CRITIC_MIN_CONFIDENCE == 0.75
+    assert settings.CRITIC_RUBRIC_VERSION == "medical_critic_v1"
+
+
+def test_p4c_settings_reject_online_critic_enforcement() -> None:
+    with pytest.raises(ValidationError, match="P4-D"):
+        Settings(_env_file=None, CRITIC_MODE="enforce_high_risk")
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_p4c_settings_accept_only_non_enforcing_critic_modes(mode: str) -> None:
+    settings = Settings(_env_file=None, CRITIC_MODE=mode)
+
+    assert settings.CRITIC_MODE == mode
+
+
+@pytest.mark.parametrize("timeout", [0, -0.1, 10.1])
+def test_critic_timeout_is_positive_and_bounded(timeout: float) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, CRITIC_TIMEOUT_SECONDS=timeout)
+
+
+@pytest.mark.parametrize("confidence", [-0.01, 1.01])
+def test_critic_min_confidence_is_a_probability(confidence: float) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, CRITIC_MIN_CONFIDENCE=confidence)
 
 
 @pytest.mark.parametrize("runtime_mode", ["minimal", "standard"])

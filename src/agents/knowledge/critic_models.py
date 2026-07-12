@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import warnings
+import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from math import isfinite
@@ -481,7 +482,11 @@ class CriticDecision(_StrictContract):
     @classmethod
     def _validate_suggested_query(cls, value: str | None) -> str | None:
         if value is not None:
-            return _require_non_blank(value, "suggested_query")
+            value = _require_non_blank(value, "suggested_query")
+            if len(value) > 512:
+                raise ValueError("suggested_query must not exceed 512 characters")
+            if any(unicodedata.category(char).startswith("C") for char in value):
+                raise ValueError("suggested_query must not contain control characters")
         return value
 
     @model_validator(mode="after")
