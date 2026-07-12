@@ -202,7 +202,7 @@ class ReActToolRunner:
                     event_code="DECISION_UNKNOWN_ACTION",
                 )
                 return self._finish(
-                    "抱歉，我暂时无法处理这个问题。",
+                    INSUFFICIENT_EVIDENCE_MESSAGE,
                     step,
                     "bad_action",
                     state.tool_calls,
