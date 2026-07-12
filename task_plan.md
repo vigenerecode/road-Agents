@@ -135,3 +135,19 @@
 - 不建设 GitHub Actions、远程 CI、P5、第二向量库、多 Judge 或无限反思。
 - 所有行为变更执行 TDD RED→GREEN；旧计划中的固定 revision、硬编码 Python 路径和过期细节必须由当前源码与实测替换。
 - 允许本地提交但不 push/PR/发布；结束时 `git status` 必须干净。
+
+## 2026-07-12 P6-P8 Goal 最终收口
+
+> 本节覆盖“P4-AB in_progress、P7/P4-C/P8 pending”的旧执行状态；提交与实测证据见 `docs/CURRENT_STATUS.md`。
+
+| 工作项 | 状态 | 实际验收 |
+| --- | --- | --- |
+| P6-CORE | complete | `58799de..e7c486f`；Chroma-only、可逆迁移、全新 Python 3.11、Compose/profile 与 reviewer 通过 |
+| P4-AB | complete | `cca7d35..714ee87`；结构化 EvidencePacket、唯一 Gate、权限/SQL/引用/冲突/终止路径 fail-closed |
+| P7-CORE | complete | `8230e7f`；minimal/standard、有界依赖健康、项目级 PowerShell 生命周期与真实双模式 smoke |
+| P4-C | complete | `00bc81b..b13b539`；独立 Critic、一次补检索闭环、offline/shadow 指标；`enforcement_eligible=false` |
+| P8-DEMO | complete | `3d4259e`；四案例真实生产链路、脱敏 trace、Benchmark/report 与 live 安全退出契约 |
+| 最终验收 | complete | fresh venv `1034 passed, 6 skipped`；Alembic 往返、Compose 三配置、minimal/standard、P8 4/4、扫描/manifest/diff 均通过 |
+| 最终独立 reviewer | in_progress | 文档提交后审查 `c52de31..HEAD`；Critical/Important 必须为 0 |
+
+范围限制保持不变：不集成 `app/**`，不建设 CI/P5/第二向量库/多 Judge/P4-D，不读取或改写历史私有 trace/log/data，不 push/PR/发布。

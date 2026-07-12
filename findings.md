@@ -332,3 +332,18 @@
 - 迁移测试不能通过 `get_heads()[0]` 查找某个历史目标 revision，否则下一次合法 migration 会让测试加载错误 module；应按固定 revision ID 验证该 migration 自身，同时把“全图仅一个 head”作为独立不变量。
 - Windows PowerShell 5.1 调用 `python -c $code` 会丢失嵌入双引号，文本管道还可能用默认编码把非 ASCII 源码降级为 `?`；复杂一次性 Python 验收应经 stdin 传入纯 ASCII 源码，并用 `\uXXXX` 表达 Unicode 期望。
 - P6 task review 暴露的缺陷均位于 setup 防污染和测试未来可维护性；最终 P6-A/P6-B reviewer 均为 Critical 0、Important 0。P7 尚未实现 minimal/standard 和 health timeout，不能因 P6 Compose/setup 通过而提前宣称本地运行闭环完成。
+
+## 2026-07-12 P6-P8 Goal 最终发现
+
+- 旧计划中的固定 migration revision 与硬编码 Python 路径只能作为历史输入。实际迁移链由 Alembic 推导为 `56b80cf07752 -> 8b4e1f7ca2d9`；setup 必须逐候选验证 Python 3.11 和真实 venv 隔离。
+- Chroma-only 的完成定义不仅是删除 `pymilvus`：还必须删除当前 Milvus client/store/config、Compose 的 Milvus/etcd/Attu 与 volume，同时保留初始 migration、downgrade 和历史说明所需旧名称。
+- Compose 对未知 profile 可能仍返回成功，可靠验收必须比较 resolved service 集合：default 仅 PostgreSQL/Redis，files/graph 各自只增加 MinIO/Neo4j。
+- EvidencePacket 的核心安全边界是原始证据与 LLM 生成文本分离、稳定 source/evidence ID、引用映射、角色权限和冻结快照；仅依赖非空文本或 evidence_count 无法处理非法引用、冲突与来源冒充。
+- 唯一确定性 Gate 必须位于所有候选答案出口前。direct-final、max-step、force-summary、Judge 异常和补检索后的答案若各自有旁路，会重新引入 fail-open。
+- 独立 Critic 只能提供有界路由建议：不调用工具、不改写答案、不提升权限；每请求最多一次 Critic、一次补检索，补检索后回到 Gate 并终止。
+- synthetic calibration 可验证 confusion matrix、macro-F1、unsafe false-negative、over-block、unsupported-claim 与 latency 计算链路，但不能替代真实专家校准；因此当前 `enforcement_eligible=false` 是必要事实，不是未完成缺陷。
+- P8 的可信性来自 scripted model/tool 仍真实执行生产 Runner、Registry、Gate、Critic routing、AgentTracer 和 Benchmark/report；复制预填 observation 只能证明序列化，不能证明生产链路。
+- 本机代理会影响 localhost 的 urllib/curl 结果；本地 smoke 应显式禁用环境代理。公开 health/error/trace/log 仍需只输出稳定字段，不能把原始异常、连接串或本机路径作为诊断便利泄漏出去。
+- 最终 fresh 验收为 Python 3.11.9、`1034 passed, 6 skipped`、Alembic 隔离往返、Compose 三配置、真实 minimal/standard、P8 4/4、Milvus allowlist/隐私/manifest/diff 全通过。
+- live 尚未配置真实执行，fixture 与 synthetic 数据不构成临床或生产 baseline；未读取、删除或重写历史私有 trace/log/data。
+- 当前共享工作区存在其他并行任务修改。安全做法是按本 Goal hunk 精确暂存和提交，不能为了“git status 干净”回滚、stash、删除或误提交不属于本 Goal 的用户工作。

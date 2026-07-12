@@ -113,3 +113,30 @@ P05-H：已完成并提交（`5a5239e`）
 - `docs/resume-interview/09-*`、`10-*`、`11-*` 保留为历史审计、完成记录和路线设计，不再自称当前事实源。
 - 简历/故事库只引用本 manifest，不复制易过期测试数字。
 - 新任务使用唯一 ID；历史编号只作为历史记录保留，不再复用。
+
+## P6-P8 Goal 最终权威结论（2026-07-12）
+
+> 本节覆盖上文仍将 P4-AB、P7-CORE、P4-C、P8-DEMO 标为当前项、待完成或“仅设计”的旧状态。实现提交范围为 `c52de31..3d4259e`；当前能力仍以源码、版本化数据和实测为准。
+
+- `P6-CORE` 完成：Chroma 是唯一运行时向量后端；`pymilvus`、Milvus client/store/config、Milvus/etcd/Attu Compose 服务和 volume 已退出当前运行面。默认 Compose 仅 PostgreSQL/Redis，`files`/`graph` 分别增加 MinIO/Neo4j。实际 Alembic head 为 `8b4e1f7ca2d9`，`milvus_doc_id` 通过可逆迁移保数据改名为 `vector_doc_id`。
+- `P4-AB` 完成：Knowledge 工具、Registry 与生产 `ReActToolRunner` 已贯通结构化 `EvidencePacket`；稳定 evidence/source ID、来源类型、引用映射、分数、角色权限与冻结快照进入唯一确定性 Evidence/Safety Gate。空证据、全空/全失败、非法引用、冲突、越权、SQL 安全拒绝、Judge 异常、direct-final、max-step 与 force-summary 均 fail-closed；public chat 仍固定 patient，Drug/legacy framework 裸模型入口继续禁用。
+- `P7-CORE` 完成：minimal 不依赖 Docker，standard 以 PostgreSQL/Redis 为必要依赖；依赖探测有界，禁用依赖不调用。`/health` 仅表示进程存活，`/health/deps` 返回稳定 `trace_id/enabled/ok/ready/code/latency` 与 Chroma collection/record 计数。setup/start/stop/smoke/verify 脚本使用 `$PSScriptRoot` 和项目 PID 文件，停止前校验 PID、命令行与项目路径。
+- `P4-C` 完成：独立 Critic 使用严格结构化输出、超时和 prompt-injection 防护；不调用工具、不改写答案、不改变权限。每请求最多一次 Critic、最多一次补检索，补检索后回到确定性 Gate 并终止。版本化 synthetic calibration 输出 action confusion matrix、macro-F1、unsafe false-negative、over-block、unsupported-claim 与 P50/P95 latency。默认仍为 `shadow`，`enforcement_eligible=false`，未启用全量 `enforce_high_risk`。
+- `P8-DEMO` 完成：四类 deterministic 药物安全案例真实执行生产 Runner、Registry、Gate、Critic 路由、`AgentTracer` 与 Benchmark/report，生成逐案例 JSON/Markdown、脱敏 trace 和汇总报告，并标记 `DETERMINISTIC FIXTURE/DEMO`、`FIXTURE ONLY`、`NOT A PRODUCTION OR CLINICAL BASELINE`。live 缺 key、服务不可用或未配置执行分别稳定返回 20/21/22，不回退为 fixture 冒充 live。
+
+### 本 Goal 最终实测
+
+- 全新独立 Python 3.11.9 venv、34 条直接依赖：`pip check`、`import src.main`、`compileall` 通过；全量 `pytest` 为 `1034 passed, 6 skipped in 75.51s`。
+- Alembic 隔离 PostgreSQL：`upgrade 56b80cf07752` 后插入 sentinel，再执行 `upgrade head -> downgrade -1 -> upgrade head`；revision、列名、comment 和原值均保持正确，临时数据库已清理。
+- Compose resolved services：default=`postgres, redis`；files 额外 `minio`；graph 额外 `neo4j`；无 Milvus/etcd/Attu。
+- 真实 minimal：API 端口 `18184`，启动、smoke、P8、health 契约、停止与端口释放通过；PostgreSQL/Redis/MinIO/Neo4j 均 disabled。
+- 真实 standard：API `18280`、PostgreSQL `15432`、Redis `16379`、Redis UI `18001`；PostgreSQL/Redis ready，P8 4/4，停止后端口释放且项目 Compose 资源清理。
+- `verify_local.ps1` 通过 pip/import/compileall/pytest、6 个 PowerShell parser、P8 4/4、Compose 三配置、Milvus runtime residual、unsafe script 和 `git diff --check`。
+- Milvus allowlist 扫描 275 个历史/迁移/测试命中、违规 0；生产源码硬编码本机路径/secret 0；raw exception 输出模式 0；P8 artifact forbidden canary 0；fixture manifest 15/15、dataset manifest 4/4。
+
+### 仍然有效的限制
+
+- fixture 与 synthetic calibration 只证明受控链路、规则和报告可复现；未验证真实 LLM、真实临床质量或人工专家一致性。
+- live 仅验证缺 key/服务/配置的安全退出契约，未配置真实 live 执行。
+- 未获得真实校准与人工抽样证据前，Critic 继续保持 shadow；P4-D 不在本 Goal。
+- 本轮未读取、删除或重写历史私有 trace/log/data；`app/**`、Demo API/前端和面试测试并行工作不属于本 Goal，也未被本 Goal 暂存或提交。

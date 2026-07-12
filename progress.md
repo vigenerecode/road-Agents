@@ -257,3 +257,26 @@
 - P6-B reviewer 指出测试永久绑定 current head 的 Important；先用“后续 revision 已成为 head”反例得到 `1 failed`，再按固定 revision 加载目标 migration，GREEN `6 passed`，修复提交 `e7c486f Decouple migration tests from current head`；复审 Critical 0、Important 0、Approved。
 - 主代理真实 Alembic 往返前两次失败均在一次性 PowerShell 验收壳层：`python -c` 丢失双引号、stdin 默认编码将中文期望替换为 `?`；两次随机数据库均由 `finally` 删除。改用 stdin 源码和 ASCII Unicode escape 后，随机库完成旧 head 升级、sentinel 插入、新 head 升级、回退一步和再升级，列名/comment/revision/原值全部通过并删除临时库。
 - P6 最终阶段验证：focused/P0.5 `114 passed in 8.41s`；fresh 全量 `228 passed, 3 skipped in 48.83s`；`pip check`、compileall、单 Alembic head、`git diff --check` 通过。P6-CORE 完成，进入 P4-AB。
+
+## 2026-07-12 P6-P8 Goal 最终收口
+
+- 已按 `P6-CORE -> P4-AB -> P7-CORE -> P4-C -> P8-DEMO` 顺序完成实现并形成本地提交，实现 HEAD 为 `3d4259e`，未 push/PR/发布。
+- P6 提交 `58799de..e7c486f`：去除 Milvus 运行时与 Compose 栈、精简到 34 条直接依赖、动态发现并验证 Python 3.11、增加实际 head 后继可逆 migration。
+- P4-AB 提交 `cca7d35..714ee87`：EvidencePacket/引用/角色上下文贯通工具、Registry 与 Runner，唯一确定性 Gate 覆盖空证据、冲突、越权、SQL、Judge 与全部终止分支。
+- P7 提交 `8230e7f`：minimal/standard、有界依赖健康、稳定公开错误协议和项目 scoped setup/start/stop/smoke/verify PowerShell 脚本。
+- P4-C 提交 `00bc81b..b13b539`：严格结构化 Critic、超时/注入防护、一次补检索、offline/shadow calibration 与版本化报告；默认 shadow、不可在线 enforce。
+- P8 提交 `3d4259e`：四案例 scripted fixture 真实经过生产 Runner/Gate/Critic/trace/Benchmark/report；live 20/21/22 退出契约不伪装 fixture。
+
+### 最终执行证据
+
+- 全新 Python 3.11.9 venv 安装 34 条直接依赖；`pip check`、`import src.main`、`compileall` 通过；全量 `pytest`：`1034 passed, 6 skipped in 75.51s`。
+- `verify_local.ps1`：6 个 PowerShell parser、P8 4/4、Compose default/files/graph、Milvus residual、unsafe script、`git diff --check` 全部 PASS。
+- Alembic 随机隔离库：旧 head `56b80cf07752` 写 sentinel 后 `upgrade head -> downgrade -1 -> upgrade head`；当前 head `8b4e1f7ca2d9`、列名/comment/原值均通过，临时库清理。
+- minimal `18184` 与 standard `18280` 均完成 start/smoke/P8/stop/端口释放；standard 的 PostgreSQL `15432`、Redis `16379` ready，停止后 Compose 资源清理。
+- 扫描：Milvus allowlist 违规 0；生产源码本机路径/secret 0；raw exception 输出 0；P8 artifact canary 0；fixture manifest 15/15、dataset 4/4。
+
+### 实际限制与工作区边界
+
+- live 未配置真实模型执行；fixture/synthetic calibration 不是生产或临床 baseline，Critic 继续 shadow，`enforcement_eligible=false`。
+- 未读取、删除或重写历史私有 trace/log/data。
+- 工作区同时存在 `app/**`、Demo API/前端、面试测试等并行外部修改；本 Goal 不回滚、不暂存、不提交这些内容，因此最终只保证本 Goal 自有提交边界清晰，不能擅自把整个共享工作区清空。
