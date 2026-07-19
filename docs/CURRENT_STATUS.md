@@ -1,6 +1,6 @@
 # CURRENT_STATUS — tiangong-agent
 
-> 唯一当前事实源。更新日期：2026-07-11；分支：`feat/memory-loop`。
+> 唯一当前事实源。更新日期：2026-07-12；分支：`feat/memory-loop`。
 >
 > `docs/` 下其他审计、路线、故事库和实施记录均是历史输入或专项说明；若与本文件冲突，以本文件和当前源码/测试为准。
 
@@ -8,7 +8,19 @@
 
 项目当前定位是医疗 Agentic Workflow 与受控 Tool-Augmented RAG 后端，不是完全自主多 Agent，也不是已完成临床验证的医疗系统。
 
-版本与资产边界：P0.5 后端安全基线已提交为 `5a5239e`；React/Vite mock-first 资产已作为独立原始资产提交为 `c1f29bb`；项目状态、计划与执行 ledger 已提交为 `feba827`。`app/` 与 `app.zip` 尚未接入 FastAPI 主链路，且当前 TypeScript build/lint 未通过，不构成已完成前端或 AI 全栈能力。仓库存在已跟踪的 `简历话术.docx`，本轮事实审查仍以 Markdown、源码和测试为主。
+版本与资产边界：P0.5 后端安全基线已提交为 `5a5239e`；React/Vite 原始资产曾以 `c1f29bb` 引入，随后工作区已将 `app/` 收敛为最小患者问诊 Web。2026-07-12 已完成默认关闭的 `/demo` Agent 演示诊断控制台及 6 个薄只读 Demo GET API，并通过前后端自动化、真实启动与浏览器验收。它仍是独立 Web 开发与本地演示服务，不代表完整患者端、生产部署、临床验证或 AI 全栈能力。仓库存在已跟踪的 `简历话术.docx`，事实审查仍以 Markdown、源码和测试为主。
+
+### Agent 演示诊断控制台（工作区已实现）
+
+- 后端只有 `ENABLE_DEMO_API=true` 时才注册 `/api/v1/demo/*`；默认 OpenAPI 无 Demo 路由。开启后精确提供 capabilities、status、Trace 列表/详情、Benchmark 列表/详情 6 个只读 GET。
+- 前端只有 `VITE_ENABLE_DEMO_UI=true` 时才注册 `/demo`；页面和 Service 独立 lazy load。关闭时 `/demo` 进入全局 404，不是仅隐藏导航。
+- Trace/Benchmark 只返回脱敏 allowlist 工程字段；Demo API/UI 默认关闭，即使开启也只适合可信本地或受控开发环境，不应直接暴露公网。
+- `/demo/live` 固定为 `not_exposed`。当前 Chat API 的客户端身份不是认证，也没有安全隔离的匿名 Demo Session，因此控制台不发送 Chat 请求。
+- Benchmark `mvp-fixture` 只用于验证评测链路，不代表生产模型、医疗正确性或系统质量；当前报告没有聚合 failure 指标，前端不自行猜算。
+- `/demo/health` 复用真实依赖检查；本地多个依赖不可用时约需 40–50 秒。`ok=true, ready=false` 明确显示为“服务可用、证据未就绪”。
+- 浏览器 Trace 验收使用 `.vite/demo-runtime` 中的脱敏契约 fixture，不是真实模型 Trace；未虚构 Live Trace 关联。
+- 验证：后端 Demo focused 57 passed/2 skipped；最终后端全量 752 passed/5 skipped/1 warning；前端 16 files/95 tests、ESLint、Vite build 通过；Python compileall 通过。
+- 并发工作区说明：验证期间独立 Critic/ReAct 改动曾短暂造成一个非 Demo 测试冲突，本任务未越界修改 Agent 主链路。该任务收敛后已重跑全量，原失败用例与全部仓库测试均通过。
 
 P0.5 安全与事实基线已完成实现、验收和提交。第一轮实现后的 Judge、处方、framework/Drug、错误目录、legacy replay 和真实 Uvicorn access log 缺口均已按 TDD 修复；最终独立 reviewer 对该后端基线给出 `READY`，Critical/Important 代码问题为 0。
 
@@ -64,12 +76,13 @@ P6-CORE 已完成实现、真实 PostgreSQL 数据保留迁移、全新 Python 3
 
 ## 当前限制
 
+- 公开 Chat API 的 `user_id`/`patient_id` 目前由客户端提交，不构成认证或授权；它可能参与患者上下文、长期记忆和问诊状态访问。当前仅适合可信本地开发，不应将匿名前端 ID 描述为安全身份隔离；已实现的 `/demo/live` 因此固定为 `not_exposed` 且不发送 Chat。
 - 不声称真实 LLM、PostgreSQL、Redis、Neo4j、MinIO 的生产集成已通过本轮验证。
 - P6 已在独立临时 Python 3.11.9 venv 从 34 个固定直接依赖完成重建；仓库旧 `.venv` 的已安装集合仍不是验收事实源。
 - Chroma 当前是否 evidence-ready 以 `/health/deps` 实测为准，不能用 heartbeat 代替。
 - 完整 EvidencePacket、claim-to-source、引用有效性、来源冲突和独立 Critic 尚未实现。
 - 旧 JSONL trace 和 30 天日志可能含历史明文；未经用户授权，本轮不删除或重写历史文件。
-- 已提交后端主线没有已集成前端；`app/` 仅作为独立 mock-first 资产跟踪，当前 build/lint 未通过，也不在 P6-P8 的集成范围。不建设 GitHub Actions，保持纯本地工作流。
+- `app/` 当前是可构建的独立患者问诊 Web 开发服务，并已实现默认关闭的 Agent 演示诊断控制台，但尚未形成与 FastAPI 同进程部署的生产集成。不建设 GitHub Actions，保持纯本地工作流。
 - P0.5 关键新增模块和安全测试已显式包含在 `5a5239e`，不再存在 tracked 源码依赖 untracked 模块的交付风险。
 
 ## 下一执行顺序
@@ -103,7 +116,7 @@ P05-H：已完成并提交（`5a5239e`）
 - P6 Alembic 隔离往返：随机数据库 `upgrade 56b80cf07752` 后插入 sentinel，再 `upgrade head -> downgrade -1 -> upgrade head`；新旧列名、comment、revision 和原值三次校验通过，临时数据库已在 `finally` 删除。
 - P6 focused/P0.5 回归：`114 passed in 8.41s`；P6-B task reviewer Critical 0、Important 0、Approved。
 - P6 清理了经 Compose project/working-dir 标签确认的旧 Milvus/etcd/Attu orphan 容器和仓库内对应 bind-volume 目录；未操作其他项目容器或 volume。
-- 前端原始资产提交：`c1f29bb feat(web): add mock-first dashboard assets`；`npm ci` 成功，但 `npm run build` 因既有类型契约漂移失败，`npm run lint` 为 74 errors/24 warnings，npm 报告 20 个依赖漏洞；不得写成可用前端。
+- 前端历史基线提交为 `c1f29bb feat(web): add mock-first dashboard assets`；其当时 build/lint 失败记录仅是历史快照。2026-07-12 当前工作区复验：`npm test` 为 16 files / 95 tests passed，`npm run lint` exit 0，`npm run build` exit 0；已实施默认关闭、lazy-loaded 的 `/demo` 控制台。
 - 本轮未读取、删除或重写历史私有 trace/log/data。
 - `feba827` 后 `git status --short` 无输出；提交均保留在本地分支，未 push。
 

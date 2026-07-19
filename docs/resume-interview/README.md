@@ -27,6 +27,14 @@
 | `09-current-audit-and-improvement-plan.md` | 2026-07-10/11 历史源码审计与简历判断。 |
 | `10-completed-work-record-2026-07-11.md` | P1/P2 完成过程及后续 P3/P4 状态补充。 |
 | `11-local-p6-p8-roadmap.md` | 纯本地 P6-P8 路线设计输入，执行顺序以 manifest 为准。 |
+| `12-2026-chinese-agent-interview-question-list.md` | 285 道中文 Agent/RAG/后端/AI 全栈题单。 |
+| `13-resume-five-points-deep-dive.md` | 简历五点逐条拷打、回答、代码证据和边界。 |
+| `14-project-introduction-and-mock-interview.md` | 15 秒到 3 分钟项目介绍、分厂模拟面试和反问。 |
+| `15-research-sources-and-interview-trends.md` | Exa、AnySearch、Chrome 检索来源和趋势总结。 |
+| `16-high-frequency-theory-answers.md` | 60 道 Agent/RAG/Memory/Eval/后端理论题标准答案。 |
+| `17-agent-system-design-answer-templates.md` | 10 类大厂 Agent 系统设计题答题模板。 |
+| `18-interview-oriented-agent-testing-plan.md` | 面向简历五点的 Agent 测试、评测、故障注入和面试证据落地计划。 |
+| `19-agent-testing-goal-command.md` | 可复制的 Agent 测试增强 `/goal` 指令、专项与完整验收命令。 |
 | `improve-plan/` | 历史中文进度镜像，不维护当前完成状态。 |
 
 独立 Critic 的设计与实施计划位于：

@@ -24,6 +24,8 @@
 | 12. P4 独立 Critic Agent 方案 | complete | 双层 Critic 设计、研究依据、输入输出契约和失败策略 |
 | 13. 纯本地 P6-P8 路线 | complete | 去 Milvus、本地运行加固、单链路演示闭环 |
 | 14. 文档一致性复核 | complete | 当前文档索引、历史文档标记、链接和冲突扫描 |
+| 15. 面向面试的 Agent 测试计划 | complete | 当前测试审计、外部评估方法、五点证据矩阵和实施计划 |
+| 16. Agent 测试证据 Goal 执行 | in_progress | 路由/图契约、轨迹与 pass^k、30 条数据集、证据包和全量验收 |
 
 ## 判断原则
 
@@ -135,6 +137,26 @@
 - 不建设 GitHub Actions、远程 CI、P5、第二向量库、多 Judge 或无限反思。
 - 所有行为变更执行 TDD RED→GREEN；旧计划中的固定 revision、硬编码 Python 路径和过期细节必须由当前源码与实测替换。
 - 允许本地提交但不 push/PR/发布；结束时 `git status` 必须干净。
+
+## 2026-07-11 前端展示能力规划
+
+| 步骤 | 状态 | 验收 |
+| --- | --- | --- |
+| 1. 公开接口与内部能力盘点 | complete | HTTP 路由、健康、Trace、Replay、Benchmark、Critic、反馈能力均以源码确认 |
+| 2. 展示分层与边界设计 | complete | 用户选择 C：独立面试演示/开发诊断控制台，患者主界面保持隔离 |
+| 3. 方案比较与用户确认 | complete | 用户明确选择“主要做面试演示控制台” |
+| 4. 设计与实施计划 | complete | 已写正式 spec、逐任务实施计划、app 落地文档和可复制 `/goal` 指令；未修改生产代码 |
+| 5. 文档事实与自检 | complete | README/CURRENT_STATUS/规划 ledger 已同步；核心文档存在、无未决占位词，diff check 仅有既有行尾提示 |
+
+## 2026-07-12 面向面试的 Agent 测试规划
+
+| 步骤 | 状态 | 验收 |
+| --- | --- | --- |
+| 1. 当前事实与测试资产审计 | complete | 已核对 `CURRENT_STATUS`、专项 spec/plan、测试、evals、脚本和近期 Critic 提交 |
+| 2. Exa 与 AnySearch 外部研究 | complete | 已覆盖 trajectory eval、trace grading、代码/模型/人工 grader、pass^k、RAG 与 MCP 安全 |
+| 3. 简历五点证据与缺口矩阵 | complete | 已识别问诊路由/图拓扑、live baseline、重复运行和统一证据索引为主要缺口 |
+| 4. 新建详细测试计划 | complete | 已创建 `docs/resume-interview/18-interview-oriented-agent-testing-plan.md` 并更新索引 |
+| 5. 文档与链接验证 | complete | 已验证既有证据路径、代码围栏、占位词、尾随空格、换行和 diff check |
 
 ## 2026-07-12 P6-P8 Goal 最终收口
 

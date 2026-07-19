@@ -1,4 +1,6 @@
-# Agentic 改造进度
+# Agentic 改造进度（历史镜像）
+
+> 本文件保留历史过程，不再维护当前测试数和执行阶段。唯一事实源见 [`../../CURRENT_STATUS.md`](../../CURRENT_STATUS.md)。
 
 ## 历史完成项
 
@@ -8,7 +10,7 @@
 - 2026-07-10：Knowledge Worker ReAct 主路径完成，commit `742ca56`。
 - 2026-07-11：Benchmark MVP 完成，最终 commit `515a63d`。
 - 2026-07-11：规则型 Evidence Critic MVP 完成，commit `cc47f54`。
-- 最新测试基线：`125 passed, 3 skipped, 1 warning`。
+- 当时测试基线为 `125 passed, 3 skipped, 1 warning`，仅作历史记录。
 
 ## 2026-07-11 路线重排
 

@@ -4,7 +4,14 @@ from langchain_core.tools import tool
 from langchain.tools import ToolRuntime
 
 from src.agents.inquiry.graph import build_inquiry_deps, run_inquiry
-from src.agents.inquiry.state import InquiryPhase
+from src.agents.inquiry.session import (
+    clear_inquiry_session,
+    combine_handoff_reply,
+    is_terminal_phase,
+    make_inquiry_keys,
+    persist_inquiry_state,
+    should_execute_handoff,
+)
 from src.agents.workers.inquiry_agent import handle_handoff
 from src.agents.workers.knowledge_agent import answer_knowledge_question
 from src.agents.workers.operation_agent import get_operation_agent
@@ -53,23 +60,21 @@ async def call_inquiry_agent(message: str, runtime: ToolRuntime[UserContext]) ->
     )
 
     # 首轮即收敛（精确症状/急症等）：触发挂号移交，不设活跃标记
-    if new_state.phase == InquiryPhase.END:
-        if new_state.handoff_payload:
+    if is_terminal_phase(new_state.phase):
+        if should_execute_handoff(new_state.phase) and new_state.handoff_payload:
             handoff_reply = await handle_handoff(new_state.handoff_payload)
-            return f"{reply}\n\n---\n{handoff_reply}"
+            return combine_handoff_reply(reply, handoff_reply)
         return reply
 
     # 问诊未结束：保存状态，设置活跃标记，等待后续轮次
     redis = get_checkpointer_redis()
-    state_key = f"inquiry_state:{user_id}:{session_id}"
-    await redis.set(
-        state_key,
-        new_state.model_dump_json(),
-        ex=3600,  # 1 小时过期
+    active_key, state_key = make_inquiry_keys(user_id=user_id, session_id=session_id)
+    await persist_inquiry_state(
+        redis,
+        active_key=active_key,
+        state_key=state_key,
+        state=new_state,
     )
-
-    active_key = f"inquiry_active:{user_id}:{session_id}"
-    await redis.set(active_key, "1", ex=3600)
 
     return reply
 

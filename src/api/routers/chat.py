@@ -12,7 +12,15 @@ from src.infra.database import get_db
 from src.infra.redis_cache import get_checkpointer_redis
 from src.agents.supervisor_agent import get_supervisor_agent, UserContext
 from src.agents.inquiry.graph import run_inquiry, build_inquiry_deps
-from src.agents.inquiry.state import InquiryState, InquiryPhase
+from src.agents.inquiry.session import (
+    clear_inquiry_session,
+    combine_handoff_reply,
+    is_terminal_phase,
+    load_inquiry_state,
+    make_inquiry_keys,
+    persist_inquiry_state,
+    should_execute_handoff,
+)
 from src.agents.workers.inquiry_agent import handle_handoff
 
 router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
@@ -31,13 +39,12 @@ class ChatResponse(BaseModel):
 
 
 def _make_keys(user_id: str, session_id: str) -> tuple[str, str]:
-    """生成 Redis 键名。thread_id 与 Supervisor checkpointer 保持一致。"""
-    thread_id = f"{user_id}:{session_id}"
-    return f"inquiry_active:{thread_id}", f"inquiry_state:{thread_id}"
+    return make_inquiry_keys(user_id=user_id, session_id=session_id)
 
 
 async def _run_inquiry_turn(
     message: str,
+    user_id: str,
     thread_id: str,
     redis,
     db,
@@ -46,12 +53,12 @@ async def _run_inquiry_turn(
     执行一轮问诊对话（路由层直接调用，绕过 Supervisor）。
     从 Redis 恢复状态 → 执行 InquiryGraph → 保存新状态 → 返回回复。
     """
-    active_key = f"inquiry_active:{thread_id}"
-    state_key  = f"inquiry_state:{thread_id}"
-
-    # 从 Redis 反序列化恢复上一轮状态
-    raw = await redis.get(state_key)
-    existing_state = InquiryState.model_validate_json(raw) if raw else None
+    active_key, state_key = make_inquiry_keys(thread_id=thread_id)
+    existing_state = await load_inquiry_state(
+        redis,
+        active_key=active_key,
+        state_key=state_key,
+    )
 
     deps = build_inquiry_deps(db_session=db)
     reply, new_state = await run_inquiry(
@@ -59,19 +66,28 @@ async def _run_inquiry_turn(
         thread_id=thread_id,
         deps=deps,
         existing_state=existing_state,
+        user_id=user_id,
     )
 
     # 问诊结束：清除 Redis 标记，触发挂号移交
-    if new_state.phase in (InquiryPhase.HANDOFF, InquiryPhase.END):
-        await redis.delete(active_key, state_key)
-        if new_state.handoff_payload:
+    if is_terminal_phase(new_state.phase):
+        await clear_inquiry_session(
+            redis,
+            active_key=active_key,
+            state_key=state_key,
+        )
+        if should_execute_handoff(new_state.phase) and new_state.handoff_payload:
             handoff_reply = await handle_handoff(new_state.handoff_payload)
-            return f"{reply}\n\n---\n{handoff_reply}"
+            return combine_handoff_reply(reply, handoff_reply)
         return reply
 
     # 问诊继续：更新 Redis 状态，重置 TTL
-    await redis.set(state_key,  new_state.model_dump_json(), ex=3600)
-    await redis.set(active_key, "1",                         ex=3600)
+    await persist_inquiry_state(
+        redis,
+        active_key=active_key,
+        state_key=state_key,
+        state=new_state,
+    )
     return reply
 
 
@@ -87,13 +103,18 @@ async def chat(
     """
     try:
         redis = get_checkpointer_redis()
-        active_key, state_key = _make_keys(req.user_id, req.session_id)
+        active_key, _ = _make_keys(req.user_id, req.session_id)
         thread_id = f"{req.user_id}:{req.session_id}"
-        active_key = f"inquiry_active:{thread_id}"
 
         # ── 问诊进行中：直接走 InquiryGraph ──
         if await redis.exists(active_key):
-            reply = await _run_inquiry_turn(req.message, thread_id, redis, db)
+            reply = await _run_inquiry_turn(
+                message=req.message,
+                user_id=req.user_id,
+                thread_id=thread_id,
+                redis=redis,
+                db=db,
+            )
             return ChatResponse(reply=reply, session_id=req.session_id)
 
         # ── 无活跃问诊：走 Supervisor ──
@@ -108,6 +129,8 @@ async def chat(
         reply = result["messages"][-1].content
         return ChatResponse(reply=reply, session_id=req.session_id)
 
+    except ApiError:
+        raise
     except Exception:
         raise ApiError(
             status_code=500,
@@ -138,13 +161,19 @@ async def chat_stream(
         try:
             redis = get_checkpointer_redis()
             thread_id = f"{req.user_id}:{req.session_id}"
-            active_key = f"inquiry_active:{thread_id}"
+            active_key, _ = make_inquiry_keys(thread_id=thread_id)
 
             # ── 问诊进行中：InquiryGraph 非流式执行，结果整体推送 ──
             # （InquiryGraph 内部多次调用 LLM，流式拆分复杂度高，
             #   此处以整体推送为主，后续可按节点拆分优化）
             if await redis.exists(active_key):
-                reply = await _run_inquiry_turn(req.message, thread_id, redis, db)
+                reply = await _run_inquiry_turn(
+                    message=req.message,
+                    user_id=req.user_id,
+                    thread_id=thread_id,
+                    redis=redis,
+                    db=db,
+                )
                 data = json.dumps({"type": "token", "content": reply}, ensure_ascii=False)
                 yield f"data: {data}\n\n"
 

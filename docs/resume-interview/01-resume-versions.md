@@ -10,7 +10,7 @@
 
 适合岗位：Agent 后端、AI 应用后端、Python 后端中的 Agent/RAG 方向。
 
-不建议定位为“完全自主多智能体平台”或“AI 全栈项目”。当前没有 Agent 间协议、协商和投票，也没有前端工程。
+不建议定位为“完全自主多智能体平台”。当前没有 Agent 间协议、协商和投票。仓库已有可构建的 React/Vite 最小患者问诊 Web，但仍是独立开发服务，没有统一生产部署和 Agent 诊断控制台，因此项目主体仍应定位为 Agent 后端。
 
 准确的一句话定位：
 
@@ -31,16 +31,16 @@
    指数退避重试、白名单降级和结构化错误，隔离高风险工具。
 
 3. 将自研 ReAct Tool Runner 接入 Supervisor 实际调用的 Knowledge Worker，默认走 react，
-   可通过配置显式回滚 framework；按 JSON Action 执行 Thought -> Tool Call -> Observation，
+   framework 兼容配置不得绕过证据与安全 Gate；按 JSON Action 执行 Thought -> Tool Call -> Observation，
    并以 max_steps、重复调用检测、未注册工具拒绝和失败 Observation 回填控制循环失控。
 
 4. 实现 Redis 短期状态 + ChromaStore 跨会话记忆闭环：高置信且非强制结束的结论自动写回，
    下一会话按原始 user namespace 语义召回并以 score 阈值过滤；episodic 问诊记忆按 180 天
    指数半衰，semantic 长期事实不衰减，降低陈旧结论对当前诊断的干扰。
 
-5. 补齐 Agent 后端治理：以 JSONL trace/replay 记录工具、参数、耗时、错误、重试和 fallback；
-   为 NL2SQL 增加 SELECT-only、LIMIT、超时与 PII 拦截，并用自动化测试覆盖工具治理、
-   ReAct、向量后端、SQL 安全、记忆、Benchmark 和规则 Critic，当前全量 125 passed、3 skipped。
+5. 补齐 Agent 后端治理：JSONL trace/replay 仅记录节点、工具枚举、耗时、状态、错误类型、
+   重试、fallback 与证据计数，不保存患者原文、Thought、参数或 Observation；为 NL2SQL 增加
+   SELECT-only、LIMIT、超时与 PII 拦截，并以自动化测试覆盖工具治理、ReAct、记忆和安全边界。
 ```
 
 项目开始时间必须按真实经历调整。只确定当前仍在开发，所以旧文案的结束时间 `2026.05` 已改为“至今”。
@@ -112,7 +112,7 @@ A2A 协议落地
 
 ## AI 全栈边界
 
-当前仓库没有 `package.json`、React/Vue、TypeScript 或页面源码，因此只能证明后端能力。若投 AI 全栈，需先补真实前端，包括聊天、SSE、会话状态、工具步骤、trace、错误态和测试，再修改项目定位。
+当前 `app/` 已是可构建的 React/Vite 最小患者问诊 Web，能调用 `/health` 和 `/api/v1/chat/stream`，并有前端测试、lint 和 production build 证据。但它仍是独立开发服务，尚未完成与 FastAPI 的统一生产部署，也没有 Agent 诊断控制台。投 AI 全栈时可以讲 SSE UI、错误态和接口契约，不能扩大成完整生产级 AI 全栈平台。
 
 ## 面试开场介绍
 
@@ -131,7 +131,7 @@ Supervisor 的职责，也能用 max_steps、重复调用检测、trace/replay �
 | 医疗多智能体系统 | Agentic Workflow 与 Tool-Augmented RAG 后端系统 |
 | 多 Agent 自主协商 | Supervisor / Worker 分层组织 |
 | MCP 平台 | MCP-style Tool Registry |
-| 全部聊天都直接走自研 ReAct | Supervisor 路由后，Knowledge Worker 默认走可切换 ReAct 路径 |
+| 全部聊天都直接走自研 ReAct | Supervisor 路由后，Knowledge Worker 默认走受控 ReAct 路径 |
 | MilvusStore 双层记忆 | Redis 短期状态 + ChromaStore 跨会话召回与日期衰减 |
 | RAGAS 指标提升 | 已有 fixture 评测框架，但当前无真实系统质量 baseline |
 | 日志 | JSONL trace/replay 与工具调用审计 |
@@ -143,5 +143,5 @@ Supervisor 的职责，也能用 max_steps、重复调用检测、trace/replay �
 - 不写 Memory 提升百分比，当前阈值和半衰期尚未经过 Benchmark 校准。
 - 不写所有聊天都采用自研 Runner；当前只完成 Knowledge Worker 主路径接入。
 - 不写所有 Worker 共用 Registry，当前主要落在 Knowledge Agent。
-- 不写 AI 全栈，当前没有前端。
+- 不写完整生产级 AI 全栈平台；当前只有最小患者 Web 开发服务。
 - 不写任何没有结果文件和复现命令的提升百分比。

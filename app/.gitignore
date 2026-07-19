@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# The repository root ignores generic lib/ directories for Python builds.
+# Keep the Web app's source utilities and tests visible to Git.
+!src/lib/
+!src/lib/**

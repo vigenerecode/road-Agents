@@ -14,7 +14,6 @@ import json
 import pytest
 
 from src.agents.knowledge.react_runner import ReActToolRunner
-from src.agents.knowledge.safety import INSUFFICIENT_EVIDENCE_MESSAGE
 from src.agents.knowledge.tool_registry import ToolRegistry
 from src.agents.knowledge.tool_specs import ToolSpec
 
@@ -52,14 +51,14 @@ def _empty_registry() -> ToolRegistry:
 
 @pytest.mark.asyncio
 async def test_non_string_answer_does_not_crash():
-    """非字符串候选不崩溃，未知医疗请求仍固定 fail-closed。"""
+    """非字符串候选不崩溃，并按严格 action schema 拒绝。"""
     llm = _ScriptedLLM([
         json.dumps({"action": "final_answer", "answer": 12345}),
     ])
     runner = ReActToolRunner(llm, _empty_registry(), tracer=_no_persist_tracer())
     result = await runner.run("随便问点什么")
     assert isinstance(result.answer, str)
-    assert result.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert result.stop_reason == "bad_action"
     assert "12345" not in result.answer
 
 
@@ -72,6 +71,7 @@ async def test_null_answer_does_not_crash():
     runner = ReActToolRunner(llm, _empty_registry(), tracer=_no_persist_tracer())
     result = await runner.run("随便问点什么")
     assert isinstance(result.answer, str)
+    assert result.stop_reason == "bad_action"
 
 
 @pytest.mark.asyncio

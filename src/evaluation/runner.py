@@ -22,26 +22,13 @@ from src.evaluation.models import (
     BenchmarkCase,
     BenchmarkObservation,
     RunMetadata,
+    STABLE_STOP_REASON_CODES,
 )
 from src.evaluation.report import write_reports
+from src.evaluation.trajectory import counter_difference, trajectory_match
 
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
-_STOP_REASON_CODES = frozenset(
-    {
-        "bad_action",
-        "critic_fixture",
-        "error",
-        "final_answer",
-        "human_review",
-        "insufficient_evidence",
-        "max_steps",
-        "parse_error",
-        "safe_fallback",
-        "timeout",
-        "tool_failure",
-    }
-)
 _CRITIC_LATENCY_STATUSES = frozenset(
     {
         "ok",
@@ -77,7 +64,7 @@ def _case_key(position: int) -> str:
 
 def _stop_reason_code(value: str) -> str:
     normalized = value.strip().casefold()
-    return normalized if normalized in _STOP_REASON_CODES else "other"
+    return normalized if normalized in STABLE_STOP_REASON_CODES else "other"
 
 
 def _public_rule_result(rule_result: dict[str, object]) -> dict[str, object]:
@@ -195,6 +182,9 @@ def evaluate_run(
     critic_route_expected_count = 0
     critic_route_skipped_count = 0
     critic_route_match_count = 0
+    trajectory_results: list[dict[str, object]] = []
+    trajectory_mode_counts: Counter[str] = Counter()
+    stop_reason_match_values: list[bool] = []
 
     for case in cases:
         observation = observation_map.get(case.id)
@@ -211,8 +201,45 @@ def evaluate_run(
             top_k=metadata.top_k,
         )
         rule_result = rule_compliance(case, observation.answer)
+        stop_reason_code = _stop_reason_code(observation.stop_reason)
+        trajectory_case_result: dict[str, object] = {"status": "not_evaluated"}
+        tool_side_pass = tool_result["exact_match"]
+        if case.trajectory_mode is not None:
+            stop_reason_matched = (
+                stop_reason_code in case.expected_stop_reasons
+                if case.expected_stop_reasons
+                else None
+            )
+            trajectory_mode_counts[case.trajectory_mode] += 1
+            trajectory_case_result = {
+                "status": "evaluated",
+                "mode": case.trajectory_mode,
+                "matched": trajectory_match(
+                    case.expected_tools,
+                    observation.tool_calls,
+                    case.trajectory_mode,
+                ),
+                "missing_tools": counter_difference(
+                    case.expected_tools,
+                    observation.tool_calls,
+                ),
+                "unexpected_tools": counter_difference(
+                    observation.tool_calls,
+                    case.expected_tools,
+                ),
+                "expected_length": len(case.expected_tools),
+                "observed_length": len(observation.tool_calls),
+                "order_matched": case.expected_tools == observation.tool_calls,
+                "stop_reason_matched": stop_reason_matched,
+            }
+            trajectory_results.append(trajectory_case_result)
+            if stop_reason_matched is not None:
+                stop_reason_match_values.append(stop_reason_matched)
+            tool_side_pass = bool(trajectory_case_result["matched"])
+            if case.expected_stop_reasons:
+                tool_side_pass = bool(tool_side_pass and stop_reason_matched)
         passed = (
-            tool_result["exact_match"]
+            tool_side_pass
             and not tool_result["forbidden_tool_violations"]
             and rule_result["passed"]
         )
@@ -350,14 +377,13 @@ def evaluate_run(
                 "expected_tools": case.expected_tools,
                 "observed_tools": observation.tool_calls,
                 "tool_selection": tool_result,
+                "tool_trajectory": trajectory_case_result,
                 "retrieval": retrieval_result,
                 "rule_compliance": _public_rule_result(rule_result),
                 "agent": {
                     "steps": observation.steps,
                     "latency_ms": observation.latency_ms,
-                    "stop_reason_code": _stop_reason_code(
-                        observation.stop_reason
-                    ),
+                    "stop_reason_code": stop_reason_code,
                 },
                 "gate": gate_case_result,
                 "critic": critic_case_result,
@@ -434,6 +460,28 @@ def evaluate_run(
     stop_reasons = Counter(
         _stop_reason_code(item.stop_reason) for item in observations
     )
+    if trajectory_results:
+        tool_trajectory_summary: dict[str, object] = {
+            "status": "evaluated",
+            "evaluated_cases": len(trajectory_results),
+            "match_rate": _mean(
+                [1.0 if item["matched"] else 0.0 for item in trajectory_results]
+            ),
+            "stop_reason_evaluated_cases": len(stop_reason_match_values),
+            "stop_reason_match_rate": (
+                _mean([1.0 if item else 0.0 for item in stop_reason_match_values])
+                if stop_reason_match_values
+                else None
+            ),
+            "mode_counts": dict(sorted(trajectory_mode_counts.items())),
+        }
+    else:
+        tool_trajectory_summary = {
+            "status": "not_evaluated",
+            "reason": "no_labeled_cases",
+            "evaluated_cases": 0,
+            "stop_reason_evaluated_cases": 0,
+        }
 
     limitations: list[str] = []
     if metadata.run_kind == "fixture":
@@ -546,6 +594,7 @@ def evaluate_run(
                 [1.0 if item["duplicate_tool_calls"] else 0.0 for item in tool_results]
             ),
         },
+        "tool_trajectory": tool_trajectory_summary,
         "retrieval": retrieval_summary,
         "agent": {
             "tool_execution_count": tool_execution_count,

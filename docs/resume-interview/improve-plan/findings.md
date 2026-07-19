@@ -8,7 +8,7 @@
 
 > 面向医疗问诊的可控 Agentic Workflow + Tool-Augmented RAG 后端。
 
-它不是完全自主 Agent，也不是 AI 全栈项目。
+它不是完全自主 Agent。仓库已有最小患者 Web，但仍未形成统一生产部署和 Agent 诊断控制台，因此主体仍是 Agent 后端。
 
 ## 已形成的差异化
 

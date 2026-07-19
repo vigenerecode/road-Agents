@@ -30,5 +30,25 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true
   },
-  "include": ["src"]
+  "include": [
+    "src/main.tsx",
+    "src/App.tsx",
+    "src/vite-env.d.ts",
+    "src/app/**/*.ts",
+    "src/app/**/*.tsx",
+    "src/features/**/*.ts",
+    "src/features/**/*.tsx",
+    "src/layouts/DemoLayout.tsx",
+    "src/pages/patient/**/*.ts",
+    "src/pages/patient/**/*.tsx",
+    "src/pages/demo/**/*.ts",
+    "src/pages/demo/**/*.tsx",
+    "src/components/shared/**/*.ts",
+    "src/components/shared/**/*.tsx",
+    "src/lib/**/*.ts",
+    "src/lib/**/*.tsx",
+    "src/services/config.ts",
+    "src/test/**/*.ts",
+    "src/types/**/*.ts"
+  ]
 }

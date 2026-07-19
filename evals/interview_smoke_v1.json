@@ -1,0 +1,136 @@
+{
+  "schema_version": "1.0",
+  "name": "interview_smoke_v1",
+  "scenarios": [
+    {
+      "id": "routing-active-corrupt-state",
+      "claim_id": "claim-01-routing",
+      "failure_modes": [
+        "active_route_drift",
+        "corrupt_state"
+      ],
+      "test_paths": [
+        "test/test_inquiry_api_routing.py"
+      ]
+    },
+    {
+      "id": "routing-graph-entry-contract",
+      "claim_id": "claim-01-routing",
+      "failure_modes": [
+        "graph_entry"
+      ],
+      "test_paths": [
+        "test/test_inquiry_graph_contract.py"
+      ]
+    },
+    {
+      "id": "registry-role-dispatch-denial",
+      "claim_id": "claim-02-registry",
+      "failure_modes": [
+        "role_denial",
+        "dispatch_denial"
+      ],
+      "test_paths": [
+        "test/test_tool_role_filter.py",
+        "test/test_tool_registry.py",
+        "test/test_tool_evidence.py"
+      ]
+    },
+    {
+      "id": "registry-timeout-fallback",
+      "claim_id": "claim-02-registry",
+      "failure_modes": [
+        "timeout",
+        "fallback"
+      ],
+      "test_paths": [
+        "test/test_tool_registry.py",
+        "test/test_react_runner.py"
+      ]
+    },
+    {
+      "id": "react-duplicate-max-step",
+      "claim_id": "claim-03-react",
+      "failure_modes": [
+        "duplicate_call",
+        "max_steps"
+      ],
+      "test_paths": [
+        "test/test_react_runner.py"
+      ]
+    },
+    {
+      "id": "react-empty-evidence",
+      "claim_id": "claim-03-react",
+      "failure_modes": [
+        "empty_evidence"
+      ],
+      "test_paths": [
+        "test/test_react_runner.py",
+        "test/test_tool_evidence.py"
+      ]
+    },
+    {
+      "id": "governance-critic-timeout",
+      "claim_id": "claim-05-governance",
+      "failure_modes": [
+        "critic_timeout"
+      ],
+      "test_paths": [
+        "test/test_critic_policy.py",
+        "test/test_react_runner.py"
+      ]
+    },
+    {
+      "id": "memory-cross-user-isolation",
+      "claim_id": "claim-04-memory",
+      "failure_modes": [
+        "cross_user_memory"
+      ],
+      "test_paths": [
+        "test/test_memory_loop.py"
+      ]
+    },
+    {
+      "id": "governance-sql-bypass",
+      "claim_id": "claim-05-governance",
+      "failure_modes": [
+        "sql_bypass"
+      ],
+      "test_paths": [
+        "test/test_nl2sql_security.py"
+      ]
+    },
+    {
+      "id": "routing-sse-terminal-error",
+      "claim_id": "claim-01-routing",
+      "failure_modes": [
+        "sse_error"
+      ],
+      "test_paths": [
+        "test/test_api_error_safety.py",
+        "test/test_inquiry_api_routing.py"
+      ]
+    },
+    {
+      "id": "governance-trace-canary",
+      "claim_id": "claim-05-governance",
+      "failure_modes": [
+        "trace_canary"
+      ],
+      "test_paths": [
+        "test/test_agent_trace.py"
+      ]
+    },
+    {
+      "id": "governance-log-canary",
+      "claim_id": "claim-05-governance",
+      "failure_modes": [
+        "log_canary"
+      ],
+      "test_paths": [
+        "test/test_log_redaction.py"
+      ]
+    }
+  ]
+}

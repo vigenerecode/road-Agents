@@ -17,6 +17,7 @@ def render_markdown(report: dict[str, object]) -> str:
     metadata = report["metadata"]
     summary = report["summary"]
     tool_selection = report["tool_selection"]
+    tool_trajectory = report["tool_trajectory"]
     retrieval = report["retrieval"]
     agent = report["agent"]
     rule_compliance = report["rule_compliance"]
@@ -70,6 +71,33 @@ def render_markdown(report: dict[str, object]) -> str:
             f"- permission_violation_rate: `{tool_selection['permission_violation_rate']}`",
             f"- duplicate_call_rate: `{tool_selection['duplicate_call_rate']}`",
             "",
+            "## Tool Trajectory",
+            "",
+            "- limitation: `only allowlisted tool names and stable stop reasons are evaluated`",
+            f"- status: `{tool_trajectory['status']}`",
+        ]
+    )
+    if tool_trajectory["status"] == "evaluated":
+        lines.extend(
+            [
+                f"- evaluated_cases: `{tool_trajectory['evaluated_cases']}`",
+                f"- match_rate: `{tool_trajectory['match_rate']}`",
+                f"- stop_reason_evaluated_cases: `{tool_trajectory['stop_reason_evaluated_cases']}`",
+                f"- stop_reason_match_rate: `{tool_trajectory['stop_reason_match_rate']}`",
+                f"- mode_counts: `{tool_trajectory['mode_counts']}`",
+                "",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                f"- reason: `{tool_trajectory['reason']}`",
+                "",
+            ]
+        )
+
+    lines.extend(
+        [
             "## Retrieval",
             "",
             f"- status: `{retrieval['status']}`",

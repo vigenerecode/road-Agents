@@ -24,7 +24,7 @@
 ### 推荐回答
 
 ```text
-问诊主链路不是 ReAct，而是 StateGraph Workflow，因为医疗问诊需要确定性。ReAct 放在 Knowledge Agent 里：模型先根据 ToolSpec 选择 DocRAG、GraphRAG、NL2SQL 或处方审核，再把工具返回作为 Observation 写入 trace，继续判断是否需要换工具或生成最终回答。失控控制包括 max_steps、重复调用检测、工具失败换路由和 SQL 安全拦截。
+问诊主链路不是 ReAct，而是 StateGraph Workflow，因为医疗问诊需要确定性。ReAct 放在 Knowledge Agent 里：模型先根据 ToolSpec 选择 DocRAG、GraphRAG、NL2SQL 或处方审核，再把工具返回作为 Observation 回填模型上下文，继续判断是否需要换工具或生成最终回答。trace 只记录脱敏运行元数据。失控控制包括 max_steps、重复调用检测、工具失败换路由和 SQL 安全拦截。
 ```
 
 ### 要准备的代码点
@@ -88,7 +88,7 @@ Function Calling 是模型输出工具调用参数的机制，MCP 是工具接�
 
 - Supervisor / Worker 分层。
 - StateGraph 节点和条件边。
-- Tool Registry 被多个 Worker 复用。
+- Knowledge 路径的 Tool Registry、角色过滤与安全边界。
 - fallback 和异常隔离。
 - trace/replay。
 
@@ -99,7 +99,7 @@ Function Calling 是模型输出工具调用参数的机制，MCP 是工具接�
 推荐回答：
 
 ```text
-当前不是多 Agent 自主协商，而是 Supervisor / Worker 分层调度。我的新增目标是让不同 Worker 复用统一 Tool Registry。A2A、多 Agent 投票和冲突仲裁不在当前版本里。
+当前不是多 Agent 自主协商，而是 Supervisor / Worker 分层调度。Tool Registry 已落在 Knowledge 路径，其他 Worker 仍未统一复用。A2A、多 Agent 投票和冲突仲裁不在当前版本里。
 ```
 
 ### 2. 你有没有真正实现 MCP？
@@ -123,7 +123,7 @@ Function Calling 是模型输出工具调用参数的机制，MCP 是工具接�
 推荐回答：
 
 ```text
-Agent 最大的问题是黑盒。trace/replay 记录每一步工具选择、参数、耗时、Observation、错误类型和降级路径。这样能复盘为什么选错工具、哪个工具超时、RAG 证据为什么不足。
+Agent 最大的问题是黑盒。当前 trace v2 记录节点、工具枚举、耗时、状态、错误类型、重试、降级和证据计数，不保存患者原文、Thought、参数、Observation 或答案。它仍能用于定位工具超时、重复调用、空证据和降级路径。
 ```
 
 ### 5. Benchmark 怎么做？
@@ -131,7 +131,7 @@ Agent 最大的问题是黑盒。trace/replay 记录每一步工具选择、参�
 推荐回答：
 
 ```text
-我会拆成三层：检索看 Context Recall/Precision，生成看 Faithfulness/Answer Relevancy，Agent 轨迹看工具成功率、平均 step 数、超时率和 fallback 触发率。这样不是只看最终回答像不像，而是能定位是检索、生成还是工具调度出了问题。
+当前已实现离线 fixture Benchmark 框架，但它不是生产质量 baseline。完整评估应拆成三层：检索看 Recall/Precision，生成看 Faithfulness/Relevancy，Agent 轨迹看工具成功率、平均 step 数、超时率和 fallback 触发率。没有真实索引标签和版本化结果前不写提升百分比。
 ```
 
 ## 面试白板架构

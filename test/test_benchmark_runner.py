@@ -437,6 +437,144 @@ def test_evaluate_run_marks_retrieval_not_evaluated():
     }
 
 
+def test_legacy_cases_keep_tool_trajectory_not_evaluated_and_set_match_pass():
+    report = evaluate_run(
+        [_case("case-1", expected_tools=["doc_rag_search"])],
+        [_observation("case-1", tool_calls=["doc_rag_search"])],
+        _metadata(),
+    )
+
+    assert report["tool_trajectory"] == {
+        "status": "not_evaluated",
+        "reason": "no_labeled_cases",
+        "evaluated_cases": 0,
+        "stop_reason_evaluated_cases": 0,
+    }
+    assert report["cases"][0]["tool_selection"]["exact_match"] is True
+    assert report["cases"][0]["passed"] is True
+    assert report["cases"][0]["tool_trajectory"]["status"] == "not_evaluated"
+
+
+def test_tool_trajectory_replaces_tool_pass_condition_for_labeled_cases_only():
+    cases = [
+        _case(
+            "strict-pass",
+            expected_tools=["doc_rag_search", "graph_rag_search"],
+            trajectory_mode="strict",
+            expected_stop_reasons=["final_answer"],
+        ),
+        _case(
+            "strict-fail-order-only",
+            expected_tools=["doc_rag_search", "graph_rag_search"],
+            trajectory_mode="strict",
+        ),
+        _case(
+            "strict-fail-stop-only",
+            expected_tools=["doc_rag_search", "graph_rag_search"],
+            trajectory_mode="strict",
+            expected_stop_reasons=["max_steps"],
+        ),
+    ]
+    observations = [
+        _observation(
+            "strict-pass",
+            tool_calls=["doc_rag_search", "graph_rag_search"],
+            stop_reason="final_answer",
+            steps=2,
+        ),
+        _observation(
+            "strict-fail-order-only",
+            tool_calls=["graph_rag_search", "doc_rag_search"],
+            stop_reason="final_answer",
+            steps=2,
+        ),
+        _observation(
+            "strict-fail-stop-only",
+            tool_calls=["doc_rag_search", "graph_rag_search"],
+            stop_reason="final_answer",
+            steps=2,
+        ),
+    ]
+
+    report = evaluate_run(cases, observations, _metadata())
+
+    assert report["tool_trajectory"]["status"] == "evaluated"
+    assert report["tool_trajectory"]["evaluated_cases"] == 3
+    assert report["tool_trajectory"]["match_rate"] == 0.6667
+    assert report["tool_trajectory"]["stop_reason_evaluated_cases"] == 2
+    assert report["tool_trajectory"]["stop_reason_match_rate"] == 0.5
+    assert report["tool_trajectory"]["mode_counts"] == {"strict": 3}
+
+    passing_case = report["cases"][0]["tool_trajectory"]
+    failing_case = report["cases"][1]["tool_trajectory"]
+    wrong_stop_case = report["cases"][2]["tool_trajectory"]
+    assert passing_case == {
+        "status": "evaluated",
+        "mode": "strict",
+        "matched": True,
+        "missing_tools": [],
+        "unexpected_tools": [],
+        "expected_length": 2,
+        "observed_length": 2,
+        "order_matched": True,
+        "stop_reason_matched": True,
+    }
+    assert failing_case["matched"] is False
+    assert failing_case["missing_tools"] == []
+    assert failing_case["unexpected_tools"] == []
+    assert failing_case["order_matched"] is False
+    assert failing_case["stop_reason_matched"] is None
+    assert wrong_stop_case["matched"] is True
+    assert wrong_stop_case["order_matched"] is True
+    assert wrong_stop_case["stop_reason_matched"] is False
+    assert report["cases"][0]["passed"] is True
+    assert report["cases"][1]["passed"] is False
+    assert report["cases"][2]["passed"] is False
+
+
+def test_tool_trajectory_preserves_multiplicity_and_forbidden_tools_still_fail():
+    report = evaluate_run(
+        [
+            _case(
+                "trajectory-mismatch",
+                expected_tools=["doc_rag_search", "graph_rag_search"],
+                forbidden_tools=["nl2sql_query"],
+                trajectory_mode="unordered",
+                expected_stop_reasons=["final_answer"],
+            )
+        ],
+        [
+            _observation(
+                "trajectory-mismatch",
+                tool_calls=[
+                    "doc_rag_search",
+                    "doc_rag_search",
+                    "nl2sql_query",
+                ],
+                stop_reason="final_answer",
+                steps=3,
+            )
+        ],
+        _metadata(),
+    )
+
+    assert report["cases"][0]["tool_trajectory"] == {
+        "status": "evaluated",
+        "mode": "unordered",
+        "matched": False,
+        "missing_tools": ["graph_rag_search"],
+        "unexpected_tools": ["doc_rag_search", "nl2sql_query"],
+        "expected_length": 2,
+        "observed_length": 3,
+        "order_matched": False,
+        "stop_reason_matched": True,
+    }
+    assert report["cases"][0]["tool_selection"]["forbidden_tool_violations"] == [
+        "nl2sql_query"
+    ]
+    assert report["cases"][0]["passed"] is False
+
+
 def test_fixture_markdown_has_non_baseline_warning():
     report = evaluate_run(
         [_case("case-1")],
@@ -451,6 +589,36 @@ def test_fixture_markdown_has_non_baseline_warning():
     assert "\n> **FIXTURE ONLY**\n" not in markdown
     assert "\n> **NOT A PRODUCTION OR CLINICAL BASELINE**\n" not in markdown
     assert "complete_run" in markdown
+    assert "## Tool Trajectory" in markdown
+    assert "only allowlisted tool names and stable stop reasons are evaluated" in markdown
+
+
+def test_tool_trajectory_without_expected_stop_reasons_omits_stop_reason_from_rate():
+    report = evaluate_run(
+        [
+            _case(
+                "no-stop-1",
+                expected_tools=["doc_rag_search"],
+                trajectory_mode="strict",
+            ),
+            _case(
+                "with-stop-2",
+                expected_tools=["doc_rag_search"],
+                trajectory_mode="strict",
+                expected_stop_reasons=["max_steps"],
+            ),
+        ],
+        [
+            _observation("no-stop-1", tool_calls=["doc_rag_search"]),
+            _observation("with-stop-2", tool_calls=["doc_rag_search"]),
+        ],
+        _metadata(),
+    )
+
+    assert report["cases"][0]["tool_trajectory"]["stop_reason_matched"] is None
+    assert report["cases"][1]["tool_trajectory"]["stop_reason_matched"] is False
+    assert report["tool_trajectory"]["stop_reason_evaluated_cases"] == 1
+    assert report["tool_trajectory"]["stop_reason_match_rate"] == 0.0
 
 
 def test_run_benchmark_writes_json_and_markdown(tmp_path):

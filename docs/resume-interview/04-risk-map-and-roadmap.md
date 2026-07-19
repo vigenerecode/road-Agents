@@ -41,7 +41,7 @@
 可以说：
 
 ```text
-Supervisor / Worker 分层架构，不同 Worker 复用统一 Tool Registry。
+Supervisor / Worker 分层架构，Knowledge Worker 使用统一 Tool Registry。
 ```
 
 不要说：

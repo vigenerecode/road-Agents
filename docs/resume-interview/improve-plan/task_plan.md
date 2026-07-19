@@ -1,4 +1,6 @@
-# Agentic 改造任务计划
+# Agentic 改造任务计划（历史镜像）
+
+> 本文件不再维护当前状态。唯一事实源见 [`../../CURRENT_STATUS.md`](../../CURRENT_STATUS.md)。
 
 > 当前状态：2026-07-11 同步版。早期 P0-P7 编号已被后续实现和本地路线替代。
 
@@ -24,7 +26,7 @@
 | Benchmark MVP | complete | 12 条 fixture、确定性指标、JSON/Markdown 报告 |
 | 规则型 Evidence Critic | complete | `cc47f54`，finalize/retrieve_more/safe_fallback |
 
-最新验证基线：`125 passed, 3 skipped, 1 warning`。
+该测试数字仅是历史阶段快照，最新验证结果见 `CURRENT_STATUS.md`。
 
 ## 当前执行路线
 

@@ -1,5 +1,7 @@
 # 高频问答库
 
+> 扩展题单见 [`12-2026-chinese-agent-interview-question-list.md`](./12-2026-chinese-agent-interview-question-list.md)，简历五点逐条拷打见 [`13-resume-five-points-deep-dive.md`](./13-resume-five-points-deep-dive.md)，完整介绍话术见 [`14-project-introduction-and-mock-interview.md`](./14-project-introduction-and-mock-interview.md)。
+
 ## Agent 与 Workflow
 
 ### Q1：这个项目到底是不是 Agent？
@@ -16,7 +18,7 @@ Tool 是原子能力，Workflow 是确定性流程，Agent 是基于状态和工
 
 ### Q4：Supervisor / Worker 是不是多 Agent 协商？
 
-不是。当前是 Supervisor / Worker 分层调度，不是多 Agent 自主协商。安全写法是“不同 Worker 复用统一 Tool Registry”。
+不是。当前是 Supervisor / Worker 分层调度，不是多 Agent 自主协商。Tool Registry 目前重点落在 Knowledge 路径，不能说所有 Worker 都已复用。
 
 ## Tool Registry 与 MCP
 
@@ -129,7 +131,7 @@ SELECT-only、敏感字段拦截、LIMIT 注入、超时控制、只读数据库
 
 ### Q27：trace/replay 记录什么？
 
-记录 trace_id、session_id、step、tool_name、arguments、observation_summary、latency_ms、status、error_type。
+trace v2 记录随机 trace_id、step、node、tool_name、latency_ms、status、error_type、retry_count、fallback_from、evidence_count 和 event_code。它不保存 raw user/session ID、Thought、arguments、Observation、答案或异常 message。
 
 ### Q28：trace/replay 有什么价值？
 
@@ -165,7 +167,7 @@ Context Recall、Context Precision、Faithfulness、Answer Relevancy。
 
 ### Q35：这个项目最大短板是什么？
 
-Tool Registry、ReAct、trace/replay 和 Benchmark MVP 已经补齐。当前最大短板是证据仍未结构化，规则 Critic 不能做 claim-to-source；同时本地依赖仍残留 Milvus。所以下一步是独立 Critic 的 EvidencePacket/shadow，再执行 Chroma only 的本地依赖收敛。
+Tool Registry、ReAct、trace/replay、记忆闭环、Benchmark MVP 和 Chroma-only 本地运行时已经补齐。当前主要短板是完整 EvidencePacket、claim-to-source、可信身份接入、独立 Critic 校准，以及本地真实 knowledge collection 可能为空。
 
 ### Q36：为什么大厂面试官会认可这个项目？
 

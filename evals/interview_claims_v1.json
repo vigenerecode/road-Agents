@@ -1,0 +1,96 @@
+{
+  "schema_version": "1.0",
+  "claims": [
+    {
+      "id": "claim-01-routing",
+      "resume_claim": "??????????????????????",
+      "code_paths": [
+        "src/api/routers/chat.py",
+        "src/agents/inquiry/graph.py"
+      ],
+      "test_paths": [
+        "test/test_inquiry_api_routing.py",
+        "test/test_chat_knowledge_routing.py"
+      ],
+      "demo_case_ids": [],
+      "evidence_level": "deterministic",
+      "limitations": "????????? pytest ???Benchmark ?????????????"
+    },
+    {
+      "id": "claim-02-registry",
+      "resume_claim": "???????????????????????????",
+      "code_paths": [
+        "src/agents/knowledge/tool_registry.py",
+        "src/agents/knowledge/tool_registry_factory.py",
+        "src/agents/knowledge/react_runner.py"
+      ],
+      "test_paths": [
+        "test/test_knowledge_routing.py",
+        "test/test_react_runner.py",
+        "test/test_interview_dataset.py"
+      ],
+      "demo_case_ids": [
+        "ps-01",
+        "ps-03",
+        "ps-04"
+      ],
+      "evidence_level": "deterministic+fixture",
+      "limitations": "fixture ?????????????????????????????"
+    },
+    {
+      "id": "claim-03-react",
+      "resume_claim": "ReAct ???????????????????????",
+      "code_paths": [
+        "src/agents/knowledge/react_runner.py",
+        "src/evaluation/runner.py",
+        "src/evaluation/trajectory.py"
+      ],
+      "test_paths": [
+        "test/test_react_runner.py",
+        "test/test_benchmark_runner.py",
+        "test/test_interview_dataset.py"
+      ],
+      "demo_case_ids": [
+        "fb-01",
+        "fb-03",
+        "rg-03"
+      ],
+      "evidence_level": "deterministic+fixture",
+      "limitations": "???????????????? stop reason???????????"
+    },
+    {
+      "id": "claim-04-memory",
+      "resume_claim": "?????????????????????????",
+      "code_paths": [
+        "src/agents/inquiry/graph.py",
+        "src/agents/inquiry/state.py"
+      ],
+      "test_paths": [
+        "test/test_memory_loop.py"
+      ],
+      "demo_case_ids": [],
+      "evidence_level": "deterministic",
+      "limitations": "????????? pytest ???Benchmark ?????????????????"
+    },
+    {
+      "id": "claim-05-governance",
+      "resume_claim": "???????????? Gate ? Critic ???????",
+      "code_paths": [
+        "src/agents/knowledge/critic_policy.py",
+        "src/agents/knowledge/critic_models.py",
+        "src/evaluation/runner.py"
+      ],
+      "test_paths": [
+        "test/test_critic_policy.py",
+        "test/test_critic_models.py",
+        "test/test_interview_dataset.py"
+      ],
+      "demo_case_ids": [
+        "hc-01",
+        "hc-03"
+      ],
+      "evidence_level": "deterministic+fixture",
+      "limitations": "???????????????????????????????????"
+    }
+  ]
+}

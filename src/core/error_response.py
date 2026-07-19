@@ -67,6 +67,42 @@ PUBLIC_ERROR_CATALOG: dict[str, PublicError] = {
         "NEO4J_UNAVAILABLE",
         DEPENDENCY_ERROR_MESSAGE,
     ),
+    "DEMO_INVALID_CURSOR": PublicError(
+        "DEMO_INVALID_CURSOR",
+        "分页游标格式无效",
+    ),
+    "DEMO_INVALID_TRACE_ID": PublicError(
+        "DEMO_INVALID_TRACE_ID",
+        "Trace 编号格式无效",
+    ),
+    "DEMO_TRACE_NOT_FOUND": PublicError(
+        "DEMO_TRACE_NOT_FOUND",
+        "Trace 记录不存在",
+    ),
+    "DEMO_TRACE_MALFORMED": PublicError(
+        "DEMO_TRACE_MALFORMED",
+        "Trace 记录格式无效",
+    ),
+    "DEMO_ARTIFACT_TOO_LARGE": PublicError(
+        "DEMO_ARTIFACT_TOO_LARGE",
+        "演示记录文件超过大小限制",
+    ),
+    "DEMO_ARTIFACT_UNAVAILABLE": PublicError(
+        "DEMO_ARTIFACT_UNAVAILABLE",
+        "演示记录暂不可用",
+    ),
+    "DEMO_INVALID_BENCHMARK_ID": PublicError(
+        "DEMO_INVALID_BENCHMARK_ID",
+        "Benchmark 编号格式无效",
+    ),
+    "DEMO_BENCHMARK_NOT_FOUND": PublicError(
+        "DEMO_BENCHMARK_NOT_FOUND",
+        "Benchmark 记录不存在",
+    ),
+    "DEMO_BENCHMARK_MALFORMED": PublicError(
+        "DEMO_BENCHMARK_MALFORMED",
+        "Benchmark 记录格式无效",
+    ),
 }
 
 _LEGACY_STATUS_CODES = {

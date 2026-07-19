@@ -1,5 +1,7 @@
 # API接口规范与Mock数据层设计
 
+> Legacy 文档：本文描述旧管理后台 Mock 契约，不代表当前 FastAPI、患者问诊 Service 或 `/api/v1/demo/*` 的真实接口。当前事实见 `src/main.py`、`src/api/routers/chat.py`、`src/api/routers/demo.py` 和 `app/README.md`。
+
 ## 一、接口规范
 
 ### 通用响应格式
@@ -451,7 +453,7 @@ VITE_USE_MOCK=true
 
 ```env
 VITE_USE_MOCK=false
-VITE_API_BASE=https://api.chenguang.ai/api
+VITE_API_BASE=http://localhost:8080/api
 ```
 
 ### .env.local（本地开发连接后端）

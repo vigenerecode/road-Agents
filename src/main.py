@@ -13,6 +13,7 @@ from loguru import logger
 # 使用上下文管理器感知项目的生命周期
 from contextlib import asynccontextmanager
 from src.api.routers.chat import router as chat_router
+from src.api.routers.demo import router as demo_router
 
 
 engine = None
@@ -129,6 +130,8 @@ def create_app() -> FastAPI:
     # 注册路由
     # app.include_router(user_router, prefix="/api/v1")
     app.include_router(chat_router)
+    if settings.ENABLE_DEMO_API:
+        app.include_router(demo_router)
 
     return app
 

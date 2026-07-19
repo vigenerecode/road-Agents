@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from langgraph.graph.message import add_messages
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AnyMessage
 # from langgraph.graph import START,END
 
 # ── 阶段枚举：驱动 LangGraph 路由逻辑 ──────────────────────────────────
@@ -103,7 +103,7 @@ class InquiryHandoffPayload(BaseModel):
 # ── 主状态对象：在 LangGraph 节点间流转的"黑板" ──────────────────────────
 class InquiryState(BaseModel):
     # 对话消息历史（add_messages 注解让 LangGraph 自动追加而非覆盖）
-    messages: Annotated[list[BaseMessage], add_messages] = Field(default_factory=list)
+    messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
 
     # 流程控制
     phase: InquiryPhase = InquiryPhase.CLARIFY

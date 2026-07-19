@@ -1,0 +1,16 @@
+{
+  "dataset": "interview-agent",
+  "version": "v1",
+  "case_count": 30,
+  "category_counts": {
+    "single_tool": 5,
+    "fallback": 5,
+    "permission_sql": 5,
+    "react_guard": 5,
+    "empty_evidence": 5,
+    "high_risk_critic": 5
+  },
+  "sha256": "10fc0c70ef6786ab7ff01f5f0aab4288feab161e7ffe5c304492cf9b408c39eb",
+  "fixture_sha256": "3fcf60e4d45b939dbc09f4d06f06c688e597921dbb203c5fd23f61aaf6b81953",
+  "fictional_only": true
+}

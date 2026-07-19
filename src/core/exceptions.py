@@ -41,10 +41,13 @@ def register_exception_handlers(app: FastAPI) -> None:
         public_error: PublicError,
     ) -> JSONResponse:
         trace_id = request_trace_id(request)
+        headers = {"X-Trace-ID": trace_id}
+        if request.url.path.startswith("/api/v1/demo/"):
+            headers["Cache-Control"] = "no-store"
         return JSONResponse(
             status_code=status_code,
             content=error_payload(public_error, trace_id),
-            headers={"X-Trace-ID": trace_id},
+            headers=headers,
         )
 
     @app.exception_handler(ApiError)

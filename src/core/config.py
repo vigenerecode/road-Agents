@@ -25,6 +25,11 @@ class Settings(BaseSettings):
         le=10.0,
     )
 
+    # Read-only engineering demo API (disabled unless explicitly enabled)
+    ENABLE_DEMO_API: bool = False
+    DEMO_TRACE_DIR: str = "data/traces"
+    DEMO_BENCHMARK_DIR: str = "data/benchmarks"
+    DEMO_MAX_LIST_ITEMS: int = Field(default=100, ge=1, le=500)
 
     DB_HOST: str = "localhost"
     DB_PORT: int = 5432

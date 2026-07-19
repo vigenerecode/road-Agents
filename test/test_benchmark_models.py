@@ -237,10 +237,54 @@ def test_legacy_models_default_to_offline_without_critic_fields():
 
     assert case.critic_request is None
     assert case.critic_labels is None
+    assert case.trajectory_mode is None
+    assert case.expected_stop_reasons == []
     assert observation.evaluation_context == "offline"
     assert observation.gate is None
     assert observation.critic is None
     assert metadata.evaluation_context == "offline"
+
+
+def test_benchmark_case_accepts_valid_trajectory_mode_and_stop_reasons():
+    case = BenchmarkCase(
+        id="trajectory-001",
+        query="问题",
+        role="patient",
+        expected_tools=["doc_rag_search", "graph_rag_search"],
+        trajectory_mode="strict",
+        expected_stop_reasons=["final_answer", "max_steps"],
+    )
+
+    assert case.trajectory_mode == "strict"
+    assert case.expected_stop_reasons == ["final_answer", "max_steps"]
+
+
+def test_benchmark_case_rejects_invalid_trajectory_mode():
+    with pytest.raises(ValidationError, match="trajectory_mode"):
+        BenchmarkCase(
+            id="trajectory-invalid-mode",
+            query="问题",
+            role="patient",
+            trajectory_mode="ordered-ish",
+        )
+
+
+def test_benchmark_case_rejects_duplicate_or_unknown_stop_reasons():
+    with pytest.raises(ValidationError, match="duplicate"):
+        BenchmarkCase(
+            id="trajectory-dup",
+            query="问题",
+            role="patient",
+            expected_stop_reasons=["final_answer", "final_answer"],
+        )
+
+    with pytest.raises(ValidationError, match="stop reason"):
+        BenchmarkCase(
+            id="trajectory-unknown",
+            query="问题",
+            role="patient",
+            expected_stop_reasons=["leaked-private-error"],
+        )
 
 
 def test_critic_case_accepts_complete_replayable_request_and_versioned_labels():

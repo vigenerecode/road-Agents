@@ -37,7 +37,7 @@
 可以写：
 
 ```text
-Supervisor / Worker 分层架构，不同 Worker 复用统一 Tool Registry。
+Supervisor / Worker 分层架构，Knowledge Worker 使用统一 Tool Registry。
 ```
 
 不要写：
@@ -60,20 +60,9 @@ Supervisor / Worker 分层架构，不同 Worker 复用统一 Tool Registry。
 Tool 是原子能力，Workflow 是确定性编排，Agent 是基于状态和工具反馈自主选择下一步。我的项目里，问诊主流程是 Workflow，DocRAG / GraphRAG / NL2SQL / 处方审核是 Tool，Knowledge Agent 负责在工具之间动态选择和汇总证据。
 ```
 
-## 后续实现顺序
+## 当前路线
 
-```text
-P0 修复链路硬伤
-P1 Tool Registry
-P2 trace/replay 骨架
-P3 Knowledge ReAct Runner
-P4 规则 Evidence Critic MVP（完成）
-P4+ 独立 Critic（离线/shadow 优先）
-P5 Hybrid Retrieval（延期）
-P6 去 Milvus与本地依赖收敛
-P7 本地运行加固
-P8 药物安全演示闭环
-```
+当前执行状态和下一工作 ID 只看 [`../CURRENT_STATUS.md`](../CURRENT_STATUS.md)。已完成 Tool Registry、Knowledge ReAct、记忆闭环、trace 安全基线、Benchmark MVP 和 Chroma-only 本地运行时；Hybrid Retrieval 延期，独立 Critic 仍未接入生产链路。
 
 ## 不要轻易说
 

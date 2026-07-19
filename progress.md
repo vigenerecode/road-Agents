@@ -258,6 +258,67 @@
 - 主代理真实 Alembic 往返前两次失败均在一次性 PowerShell 验收壳层：`python -c` 丢失双引号、stdin 默认编码将中文期望替换为 `?`；两次随机数据库均由 `finally` 删除。改用 stdin 源码和 ASCII Unicode escape 后，随机库完成旧 head 升级、sentinel 插入、新 head 升级、回退一步和再升级，列名/comment/revision/原值全部通过并删除临时库。
 - P6 最终阶段验证：focused/P0.5 `114 passed in 8.41s`；fresh 全量 `228 passed, 3 skipped in 48.83s`；`pip check`、compileall、单 Alembic head、`git diff --check` 通过。P6-CORE 完成，进入 P4-AB。
 
+## 2026-07-11 前端展示能力规划
+
+- 已读取当前根计划、发现和进度文件，保留既有 P6-P8 执行状态。
+- 已枚举 `src/` 全部 HTTP 路由，确认公开面只有聊天、SSE、基础健康和依赖健康。
+- 已定位内部 Trace/Replay、Benchmark、Evidence Critic、幻觉检测和反馈模块；当前继续读取真实输入输出契约，本阶段不改生产代码。
+- 已核对 OpenAPI、请求 trace 中间件、Agent trace v2、Replay CLI、Benchmark 报告字段、InquiryState 与问诊图节点。
+- 已确认结构化问诊阶段、急症、症状、候选疾病、科室和检查建议均为内部状态，当前 chat API 不对外暴露；前端不能从回答文本推断。
+- 下一步需要用户确认展示对象：纯患者产品，或患者页面之外增加受控的面试演示/开发诊断台。
+- 用户已选择 C：独立面试演示/开发诊断控制台。当前开始比较落地方式并形成详细 `/goal` 指令与文档更新清单。
+- 已新增正式设计 `docs/superpowers/specs/2026-07-11-agent-demo-console-design.md`，固定独立 `/demo`、薄只读 Demo API、脱敏、feature gate 和安全边界。
+- 已新增逐任务 TDD 计划 `docs/superpowers/plans/2026-07-11-agent-demo-console.md`。
+- 已新增 app 落地设计和可复制 `/goal`：`app/docs/12-Agent演示诊断控制台设计与Goal.md`。
+- 已更新 `app/docs/11-工大医疗前端迁移改造设计.md`，澄清两个“方案 C”编号冲突；更新 `app/README.md` 和 `docs/CURRENT_STATUS.md` 当前事实。
+- 当前验证：`npm test` 33 passed；`npm run lint` exit 0；`npm run build` exit 0；OpenAPI 为 4 个既有接口。
+- 读取 `src/core/settings.py` 时发现路径不存在；根因是仓库真实配置文件名为 `src/core/config.py`，已改读正确文件且未重复错误路径。
+- 规划文件首轮补丁因 findings 标题实际为“前端展示能力规划：首轮事实”而未匹配；通过 `rg` 定位真实插入点后改为精确局部补丁。
+- 本轮只修改 Markdown 规划/事实文档，没有修改生产代码，也没有提交或推送。
+- 文档自检：三份核心文档均存在；TBD/TODO/待定等未决占位词扫描无命中；`git diff --check` 无空白错误，仅报告既有 Windows LF/CRLF 转换提示。
+- 后端安全子代理补充发现当前 Chat API 存在 client-supplied 身份边界；已回写 spec、实施计划和 `/goal`，将 `/demo/live` 改为默认 capability gating，安全 demo session 契约不存在时禁止从控制台发起聊天。
+
+## 2026-07-12 面向面试的 Agent 测试规划
+
+- 已读取根规划文件、`docs/CURRENT_STATUS.md`、resume-interview 索引、Benchmark/Critic/P0.5/P6-P8 设计计划和简历五点深挖文档。
+- 已枚举现有测试、数据集、fixture、Benchmark、Trace/Replay、本地 Demo 和 Critic 相关源码；未修改生产代码。
+- 已通过 AnySearch 批量检索中文 Agent 测试、RAG 指标、故障注入和大厂面试关注点。
+- 已通过 Exa 检索并抽取 LangChain/LangSmith、OpenAI、Anthropic、tau-bench、BFCL、Ragas 和 MCP 官方资料。
+- 已创建 `docs/resume-interview/18-interview-oriented-agent-testing-plan.md`，内容覆盖测试分层、五点证据矩阵、30 条数据集、live eval、pass^k、故障注入、证据包、阶段任务和面试问答。
+- 已更新 `docs/resume-interview/README.md` 文档索引。
+- 本轮错误 1：误从仓库 `.agents/skills/anysearch/runtime.conf` 读取 AnySearch 配置，实际安装路径位于 `C:\Users\stackflow\.agents\skills\anysearch`；已切换正确路径。
+- 本轮错误 2：在 PowerShell 中向 `rg` 传入未展开的 `*.py`/`*.jsonl` 路径导致 Windows 路径错误；已改为搜索目录或显式文件，不重复该用法。
+- 下一步：校验新文档本地链接、占位词、Markdown 结构和 `git diff --check`，完成后把计划阶段标记为 complete。
+- 文档终验完成：新文档存在，共 709 行；16 个代码围栏成对；已有证据路径 18/18 存在；无本地失效链接、无占位词、无尾随空格并保留末尾换行。
+- `git diff --check -- docs/resume-interview task_plan.md findings.md progress.md` 未发现空白错误；仅报告工作区既有 LF/CRLF 转换提示。
+- 本轮只新增/修改 Markdown，没有执行测试实现、真实模型评测、提交或推送。
+
+## 2026-07-12 Agent 测试证据 Goal 执行
+
+- 用户批准新增代码并要求制定、写入、生成 Goal 命令后立即执行；已创建 active Goal。
+- 已读取 PUA、writing-plans、TDD、subagent-driven-development、parallel dispatch 和 verification skills；方法论路由为 Musk 新功能模式。
+- 已创建正式实施计划 `docs/superpowers/plans/2026-07-12-interview-agent-testing-evidence.md`。
+- 已创建可复制 Goal 指令 `docs/resume-interview/19-agent-testing-goal-command.md` 并更新索引。
+- 当前基线：分支 `feat/memory-loop`，HEAD `3d4259e`，Python 3.11.9；focused suite `188 passed, 1 skipped, 1 warning in 9.03s`。
+- 三路并行只读审计中，路由审计已完成并发现 Redis 状态恢复、消息类型、终态一致性和并发覆盖风险；证据包审计首次因 429 失败后已用更窄任务重派。
+- 实施计划与 Goal 文档存在，代码围栏成对，无占位词，`git diff --check` 无空白错误。
+- 当前进入 Task 1：先写 Redis 活跃问诊路由与状态持久化 RED 测试。
+- Task 1 已完成：先观察 `user_id` 续轮契约 RED，再实现共享会话 helper、事务 pipeline、原身份传递、损坏状态稳定清理、AnyMessage 类型保真与 END/HANDOFF 统一终态。
+- 首轮终态 Redis 可用性回退和 END 缺测试被独立 reviewer 拦截；修复后 re-review 为 Spec PASS / Quality APPROVED，Critical/Important/Minor 均为 0。
+- 主线程 fresh 回归：`60 passed, 1 warning in 6.09s`。明确残余限制：尚无跨进程同 session 分布式锁，fake-backed 路由契约不等同 live Redis/checkpointer 集成。
+- 当前进入 Task 2：StateGraph 三入口与精确拓扑契约测试。
+- Task 2 已完成：新增纯函数路由矩阵、dispatcher 三入口、精确节点/边和 `checkpointer is None` 契约测试；未调用任何外部依赖。
+- 主线程 fresh 验证 `36 passed, 3 skipped, 1 warning in 4.63s`；独立 review 为 Spec PASS / Quality APPROVED，0 findings。
+- 简历第 1 条目前有两类证据：API/Redis 路由契约和 StateGraph 拓扑契约；仍不把 fake-backed 测试描述为 live Redis 集成。
+- 当前进入 Task 3：Tool Trajectory 四模式与 Benchmark/Demo 向后兼容。
+- Task 3 完成两轮 TDD：首轮 `25 failed` 建立完整 RED；review 后第二轮 `3 failed` 锁定 stop reason 分母和真实 Demo 新报告兼容。
+- 已实现 strict/unordered/subset/superset、旧数据 `trajectory_mode=None` 向后兼容、显式 wrong stop reason 硬失败、`tool_trajectory` 报告区块和严格 Demo parser。
+- 主线程 fresh 验证 `180 passed, 1 warning in 5.83s`；独立 re-review Spec PASS / Quality APPROVED，0 findings。
+- 当前进入 Task 4：跨重复报告的稳定性和组合公式 `pass^k`，仍不把 fixture 重复结果包装成 live 可靠性。
+- Task 4 已实现跨报告稳定性聚合：一致性校验、组合公式 `C(s,k)/C(n,k)`、默认 `k=n`、unstable case 和 fixture 限制说明，未改变单报告 loader。
+- reviewer 发现 `k` 边界缺测试；补齐 `0/-1/n+1` 后 fresh `17 passed`，re-review Spec PASS / Quality APPROVED。
+- 当前进入 Task 5：30 条虚构 interview dataset、故意失败 fixture、SHA-256 manifest 和五条简历 claim 映射。
+
 ## 2026-07-12 P6-P8 Goal 最终收口
 
 - 已按 `P6-CORE -> P4-AB -> P7-CORE -> P4-C -> P8-DEMO` 顺序完成实现并形成本地提交，实现 HEAD 为 `3d4259e`，未 push/PR/发布。

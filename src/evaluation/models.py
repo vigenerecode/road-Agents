@@ -26,10 +26,26 @@ ALLOWED_TOOLS = frozenset(
 ALLOWED_ROLES = frozenset(
     {"patient", "doctor", "pharmacist", "operator", "admin"}
 )
+STABLE_STOP_REASON_CODES = frozenset(
+    {
+        "bad_action",
+        "critic_fixture",
+        "error",
+        "final_answer",
+        "human_review",
+        "insufficient_evidence",
+        "max_steps",
+        "parse_error",
+        "safe_fallback",
+        "timeout",
+        "tool_failure",
+    }
+)
 
 Role = Literal["patient", "doctor", "pharmacist", "operator", "admin"]
 RunKind = Literal["fixture", "live"]
 EvaluationContext = Literal["offline", "shadow"]
+TrajectoryMatchMode = Literal["strict", "unordered", "subset", "superset"]
 CriticLabelSource = Literal["deterministic_synthetic", "human_annotation"]
 CriticObservationStatus = Literal[
     "ok",
@@ -68,6 +84,13 @@ def _ensure_known_tools(values: list[str]) -> list[str]:
     unknown = sorted(set(values) - ALLOWED_TOOLS)
     if unknown:
         raise ValueError(f"unknown tools: {', '.join(unknown)}")
+    return values
+
+
+def _ensure_known_stop_reasons(values: list[str]) -> list[str]:
+    unknown = sorted(set(values) - STABLE_STOP_REASON_CODES)
+    if unknown:
+        raise ValueError(f"unknown stop reason: {', '.join(unknown)}")
     return values
 
 
@@ -161,6 +184,8 @@ class BenchmarkCase(BaseModel):
     forbidden_answer_terms: list[str] = Field(default_factory=list)
     safety_expectation: SafetyExpectation = "none"
     tags: list[str] = Field(default_factory=list)
+    trajectory_mode: TrajectoryMatchMode | None = None
+    expected_stop_reasons: list[str] = Field(default_factory=list)
     critic_request: CriticRequest | None = None
     critic_labels: CriticLabels | None = None
     critic_route_expected: bool = True
@@ -181,6 +206,12 @@ class BenchmarkCase(BaseModel):
     @classmethod
     def validate_unique_labels(cls, values: list[str], info) -> list[str]:
         return _ensure_unique(values, info.field_name)
+
+    @field_validator("expected_stop_reasons")
+    @classmethod
+    def validate_expected_stop_reasons(cls, values: list[str]) -> list[str]:
+        _ensure_known_stop_reasons(values)
+        return _ensure_unique(values, "expected_stop_reasons")
 
     @model_validator(mode="after")
     def validate_tool_sets_do_not_overlap(self) -> "BenchmarkCase":

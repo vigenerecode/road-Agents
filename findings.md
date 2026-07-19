@@ -333,6 +333,76 @@
 - Windows PowerShell 5.1 调用 `python -c $code` 会丢失嵌入双引号，文本管道还可能用默认编码把非 ASCII 源码降级为 `?`；复杂一次性 Python 验收应经 stdin 传入纯 ASCII 源码，并用 `\uXXXX` 表达 Unicode 期望。
 - P6 task review 暴露的缺陷均位于 setup 防污染和测试未来可维护性；最终 P6-A/P6-B reviewer 均为 Critical 0、Important 0。P7 尚未实现 minimal/standard 和 health timeout，不能因 P6 Compose/setup 通过而提前宣称本地运行闭环完成。
 
+## 2026-07-11 前端展示能力规划：首轮事实
+
+- 当前公开 HTTP 路由只有 `GET /`、`GET /health`、`GET /health/deps`、`POST /api/v1/chat`、`POST /api/v1/chat/stream`。
+- `/health/deps` 是当前唯一可直接支撑前端“系统能力/依赖状态”展示的诊断接口。
+- `AgentTracer`、`scripts/replay_trace.py`、离线 Benchmark、Evidence Critic、幻觉检测和 Knowledge feedback 均存在源码能力，但当前没有对应 HTTP Router，不能在前端直接假设可用。
+- Trace 已按安全基线去除 thought、患者原文、完整参数和原始 observation；即使未来开放，也应只作为开发演示能力，不能放进患者主界面。
+- 后续设计必须区分患者产品体验与面试演示/开发诊断，避免将数据库、Redis、向量库、Neo4j 状态和内部 trace 暴露给普通患者。
+
+### 第二轮契约核对
+
+- 所有 HTTP 响应均由中间件附带 `X-Trace-ID`；SSE `error` 事件也返回同一类 API 请求 trace ID。它适合错误页的“请求编号”，但不是 Knowledge `AgentTracer` 的执行 trace ID。
+- Knowledge Agent 的内部 `ReActResult.trace_id` 目前只写日志和 JSONL，不进入 chat JSON/SSE；若要展示执行时间线，后端必须新增受保护的摘要接口或在结构化事件中返回关联 ID。
+- Agent trace v2 只保留节点、工具枚举、状态、耗时、重试、fallback、evidence count 和 event code，不保存患者原文、模型答案、thought、arguments 或 observation，适合开发演示摘要。
+- `scripts/replay_trace.py` 和离线 Benchmark 都是 CLI/文件能力。Benchmark 可展示工具选择、权限违规率、检索 Recall/MRR、成功/超时/fallback、步数、P50/P95 和规则通过率，但 fixture 报告必须醒目标记“不是生产质量基线”。
+- Inquiry 内部确实有首轮急症识别、症状标准化、候选疾病、问诊阶段、科室与检查建议；当前 chat 契约只返回自由文本，没有结构化字段或 SSE 事件，前端不得自行解析文字还原这些状态。
+- 急症检测由 LLM 首轮判断，解析/调用失败时当前流程继续普通问诊；因此前端不能显示“急症检测已通过”或“无风险”，只能保留静态 120 兜底，未来结构化 emergency 事件应采用最高优先级。
+- PostgreSQL 已有患者、问诊记录和知识反馈表及内部读写函数，但没有患者/历史/反馈 HTTP Router。匿名前端也没有可验证的持久化历史能力。
+- `/health/deps` 会暴露 PostgreSQL、Redis、MinIO、向量库和 Neo4j 的详细状态；这些名称只适合开发演示页，患者端最多映射为“问诊服务/证据服务可用或降级”。
+
+### 用户范围决策
+
+- 用户选择方案 C：主要建设独立面试演示/开发诊断控制台。
+- 控制台应突出受控 Agent 工作流、健康与依赖、脱敏 Trace、工具调用、Evidence Critic、Benchmark 指标和失败降级，不扩张患者端业务页面。
+- Trace/Benchmark 当前缺 HTTP API，完整展示需要新增薄的、只读且默认关闭的 demo API；不得让浏览器直接读取服务器文件系统。
+
+### 方案 C 最终设计决策
+
+- 采用同一 React/Vite Web 工程中的独立 `/demo` 路由，不建设 Electron、React Native、原生移动端或第二套前端工程。
+- `/` 患者问诊页保持独立；Demo 页面 lazy load，不复用旧 `DashboardLayout`、AuthGuard、Mock Service 或旧 Agent 管理后台页面。
+- Demo API 为 capabilities、status、traces list/detail、benchmarks list/detail 六个 GET；默认开关关闭且不进入 OpenAPI。
+- Trace 只展示 v2 白名单元数据；Benchmark 不返回 query、answer 或文档内容；fixture 必须显著声明不是生产质量基线。
+- API request trace ID 与 Agent trace ID 当前没有关联，UI 必须分别标注且不得猜测关联。
+- `/health/deps` 的 vector `ok` 与 `ready` 语义不同：`ok=true, ready=false` 是服务可用但证据未就绪，不能显示为全绿。
+- 当前 `app/` 复验为 6 files / 33 tests passed，lint exit 0，build exit 0；当前 OpenAPI 仍只有 chat、chat/stream、health、health/deps。
+- 360px 使用抽屉和纵向 Trace 时间线；Benchmark 的 `null/not_evaluated` 显示“未评估”而不是 0。
+- BrowserRouter 深链部署需要 SPA fallback；旧 `app/docs/00-10` 应作为 legacy，不得当当前产品事实。
+- 安全审计发现 ChatRequest 完全信任客户端 `user_id/patient_id`，可能加载患者上下文、读写长期记忆和问诊状态；因此 `/demo/live` 默认必须门禁，不能靠前端随机 ID 宣称安全匿名或认证隔离。
+
+## 2026-07-12 面向面试的 Agent 测试研究
+
+- 当前测试并非从零开始：Tool Registry、ReAct、Memory、NL2SQL、安全错误协议、Trace/Replay、Critic、Benchmark 和本地 Demo 均已有较强资产。
+- 简历五点中最薄弱的是第 1 点：缺少 Redis active marker 直达 InquiryGraph、REST/SSE 一致性、TTL/清理和 StateGraph 三入口的独立测试。
+- `route_dispatcher()` 的三入口真实为：首轮 `load_context`、存在 `pending_ask_symptoms` 时 `parse_answer`、其余后续轮次 `extract_symptoms`。图包含 dispatcher 和 9 个业务节点。
+- 现有 Benchmark 明确区分 fixture/live，但本地 live demo 仍只做 preflight，尚未配置真实执行；fixture 只能证明评分链路和失败识别，不能作为模型 baseline。
+- 当前 `CURRENT_STATUS.md` 把独立 Critic 标为仅设计，但源码已有 `critic_agent.py`、`critic_models.py`、`critic_policy.py`，近期提交也包含独立 Critic、Runner 路由和校准资产。后续实施测试计划时必须先做 T0 状态同步，不能直接依据任一单一文档夸大。
+- LangChain/LangSmith 官方将 Agent eval 分为 final response、single step 和 trajectory；轨迹匹配支持 strict、unordered、subset、superset，适合映射本项目的唯一安全顺序、多路检索和越权工具约束。
+- OpenAI 官方建议先用 trace grading 定位工作流问题，再把已知“好行为”沉淀为可重复 dataset/eval run。
+- Anthropic 建议组合 code-based、model-based 和 human graders，优先使用确定性 grader，并通过阅读 transcript 校验 grader 本身是否错误拒绝合理路径。
+- tau-bench 采用最终状态验证并提出 `pass^k`，说明 Agent 测试不能只跑一次；本项目面试版适合每条 live case 重复 3 次，高风险 case 重复 5 次。
+- Ragas 当前同时提供 RAG 指标和 Agent/Tool 指标，但没有真实 relevance 标签、live observation 和 Judge 校准前，不应报告 RAGAS 数字。
+- MCP 官方安全材料强调输入 schema、权限、超时、输出验证、审计和最小权限；可直接用于补充 Tool Registry 的 oversized input、prompt injection 和跨角色测试。
+- 推荐不新增重型评测平台，而是扩展现有 `src/evaluation`：确定性测试负责规则，版本化数据集负责行为，少量 live suite 负责真实模型，证据包负责面试展示。
+
+### 本轮检索来源
+
+- https://docs.langchain.com/langsmith/trajectory-evals
+- https://developers.openai.com/api/docs/guides/agent-evals
+- https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents
+- https://github.com/sierra-research/tau-bench
+- https://gorilla.cs.berkeley.edu/leaderboard.html
+- https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/
+- https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices
+- AnySearch 中文检索结果仅用于判断面试关注点，不作为本地实现事实。
+
+### 方案 C 正式文档
+
+- `docs/superpowers/specs/2026-07-11-agent-demo-console-design.md`
+- `docs/superpowers/plans/2026-07-11-agent-demo-console.md`
+- `app/docs/12-Agent演示诊断控制台设计与Goal.md`
+
 ## 2026-07-12 P6-P8 Goal 最终发现
 
 - 旧计划中的固定 migration revision 与硬编码 Python 路径只能作为历史输入。实际迁移链由 Alembic 推导为 `56b80cf07752 -> 8b4e1f7ca2d9`；setup 必须逐候选验证 Python 3.11 和真实 venv 隔离。
